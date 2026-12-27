@@ -149,6 +149,11 @@ export class SkyLanceGame {
   private tutorialTimer = 0;
   private tutorialSkipped = false;
 
+  // Out-of-bounds escalating warning & automatic return-to-airspace state
+  private oobWarning: 'none' | 'warn' | 'critical' = 'none';
+  private oobCriticalTimer = 0;
+  private readonly oobAutoTurnSec = 5.0;
+
   private lockTargetId: string | null = null;
   private lockProgress = 0;
   private cannonCooldown = 0;
@@ -209,7 +214,7 @@ export class SkyLanceGame {
     this.camera = new UniversalCamera('mainCam', new Vector3(0, 130, -1460), this.scene);
     this.camera.fov = 0.72; // ~41 degrees vertical FOV
     this.camera.minZ = 0.4;
-    this.camera.maxZ = 32000;
+    this.camera.maxZ = 64000;
     this.cameraRig = new CameraRig(this.camera, canvas);
 
     this.input = new InputManager(canvas);
@@ -561,7 +566,7 @@ export class SkyLanceGame {
     offscreenArrow: { x: number; y: number; angleDeg: number; label: string; distM: number; color: string } | null;
   } {
     const blips: Array<{ id: string; x: number; y: number; color: string; kind: 'enemy' | 'radar' | 'cp' | 'carrier' }> = [];
-    const range = 3200;
+    const range = 5500;
     const hdg = Math.atan2(fwd.x, fwd.z);
     const cosH = Math.cos(hdg);
     const sinH = Math.sin(hdg);
@@ -1380,6 +1385,23 @@ export class SkyLanceGame {
         if (this.killFeedTimer <= 0) this.killFeed = '';
 
         const crashInfo = this.player.update(dt, input, this.settings.cameraMode);
+        this.oobWarning = crashInfo.oobWarning;
+        if (crashInfo.oobWarning === 'critical' || crashInfo.oobForcedTurn) {
+          this.oobCriticalTimer += realDt;
+          if (crashInfo.oobForcedTurn || this.oobCriticalTimer >= this.oobAutoTurnSec) {
+            this.oobCriticalTimer = 0;
+            this.player.forceReturnToAirspace();
+            this.cameraRig.addShake(0.65, 16);
+            haptics.impact();
+            this.showSubtitle({
+              speaker: 'CONTROL',
+              text: 'Autopilot override — returning Lance One to combat airspace.',
+              durationSec: 3.4,
+            });
+          }
+        } else {
+          this.oobCriticalTimer = Math.max(0, this.oobCriticalTimer - realDt * 2.0);
+        }
         if (crashInfo.crashed && this.spawnGraceTimer <= 0) {
           this.crashActive = true;
           this.crashTimer = 1.65;
@@ -1744,6 +1766,8 @@ export class SkyLanceGame {
           tutorialTitle: tut.title,
           tutorialBody: tut.body,
           tutorialTarget: tut.target,
+          oobWarning: this.oobWarning,
+          oobCountdown: this.oobWarning === 'critical' ? Math.max(1, Math.ceil(this.oobAutoTurnSec - this.oobCriticalTimer)) : 0,
         });
 
         if (this.showPerf) {

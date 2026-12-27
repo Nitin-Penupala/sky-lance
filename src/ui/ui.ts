@@ -53,6 +53,7 @@ export class UIController {
   private mOffArrow: HTMLElement | null = null;
   private mOffArrowTri: HTMLElement | null = null;
   private mOffArrowLbl: HTMLElement | null = null;
+  private mOobPill: HTMLElement | null = null;
   private dMinimapInit = false;
   private dMinimapPlayer: HTMLElement | null = null;
 
@@ -459,6 +460,7 @@ export class UIController {
         <span id="m-obj-txt">CANYON RUN</span>
       </div>
       <div class="m-warn-pill" id="m-warn-pill" style="display:none;">MISSILE ALERT · FLARE</div>
+      <div class="m-oob-pill" id="m-oob-pill" style="display:none;">LEAVING AIRSPACE · TURN BACK</div>
       <div class="m-kill-txt" id="m-kill-txt"></div>
 
       <!-- Interactive Chapter 1 tutorial coach card -->
@@ -514,8 +516,11 @@ export class UIController {
         <div class="m-thr-txt" id="m-thr-txt">MIL</div>
       </div>
 
-      <!-- Ergonomic right-thumb weapon cluster (FLR / MSL / GUN) -->
+      <!-- Ergonomic right-thumb weapon cluster (TGT / FLR / MSL / GUN) -->
       <div class="m-weapons">
+        <button class="m-wbtn m-tgt" id="t-tgt" aria-label="Switch Target">
+          <span class="m-wbtn-tag">TGT</span>
+        </button>
         <button class="m-wbtn m-flr" id="t-flr" aria-label="Flares">
           <span class="m-wbtn-tag">FLR</span>
           <span class="m-wbtn-num" id="m-flr-cnt">16</span>
@@ -565,6 +570,12 @@ export class UIController {
     this.mOffArrow = this.touchEl.querySelector('#m-off-arrow');
     this.mOffArrowTri = this.touchEl.querySelector('#m-off-tri');
     this.mOffArrowLbl = this.touchEl.querySelector('#m-off-lbl');
+    this.mOobPill = this.touchEl.querySelector('#m-oob-pill');
+    this.touchEl.querySelector('#t-tgt')?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      haptics.toggle();
+      this.game.input.triggerTargetCycle();
+    });
     this.touchEl.querySelector('#m-tut-skip')?.addEventListener('click', () => {
       haptics.tap();
       this.game.skipTutorial();
@@ -1074,6 +1085,18 @@ export class UIController {
       if (this.mObjTxt) this.mObjTxt.textContent = h.missionStage || h.chapterObjective;
       if (this.mObjPill) this.mObjPill.classList.toggle('calm', h.hudCalm && !h.subtitleText);
       if (this.mWarnPill) this.mWarnPill.style.display = h.missileWarning ? 'block' : 'none';
+      if (this.mOobPill) {
+        if (h.oobWarning === 'none') {
+          this.mOobPill.style.display = 'none';
+        } else {
+          this.mOobPill.style.display = 'block';
+          this.mOobPill.classList.toggle('critical', h.oobWarning === 'critical');
+          this.mOobPill.textContent =
+            h.oobWarning === 'critical'
+              ? `RESTRICTED ZONE · AUTO-TURN ${h.oobCountdown}s`
+              : 'LEAVING AIRSPACE · TURN BACK';
+        }
+      }
       if (this.mKillTxt) this.mKillTxt.textContent = h.killFeed;
 
       // Keep throttle slider visually synced when not actively dragging
@@ -1202,20 +1225,28 @@ export class UIController {
           const el = document.createElement('div');
           const box = document.createElement('div');
           box.className = 'marker-box';
+          box.innerHTML = '<i class="lc tl"></i><i class="lc tr"></i><i class="lc bl"></i><i class="lc br"></i>';
+          const hpWrap = document.createElement('div');
+          hpWrap.className = 'marker-hp';
+          const hpBar = document.createElement('div');
+          hpBar.className = 'marker-hp-fill';
+          hpWrap.appendChild(hpBar);
           const labelEl = document.createElement('div');
           labelEl.className = 'marker-label';
-          el.append(box, labelEl);
+          el.append(box, hpWrap, labelEl);
           this.markersEl.appendChild(el);
           entry = { el, labelEl, lastCls: '', lastText: '' };
           this.markerPool.set(id, entry);
         }
-        const cls = `marker ${m.type}${m.isLocked ? ' locked' : ''}`;
+        const cls = `marker ${m.type}${m.isLocked ? ' locked' : ''}${m.isLocking ? ' locking' : ''}`;
         if (cls !== entry.lastCls) {
           entry.el.className = cls;
           entry.lastCls = cls;
         }
+        const hpFill = entry.el.querySelector('.marker-hp-fill') as HTMLElement | null;
+        if (hpFill) hpFill.style.transform = `scaleX(${Math.max(0, Math.min(1, m.hpRatio)).toFixed(2)})`;
         const lockTxt = m.isLocked ? ' · LOCK' : m.isLocking ? ` · ${Math.round(m.lockProgress * 100)}%` : '';
-        const text = `${m.label} ${m.distance}m${lockTxt}`;
+        const text = m.isLocked ? `LOCK · ${m.label} ${m.distance}m` : `${m.label} ${m.distance}m${lockTxt}`;
         if (text !== entry.lastText) {
           entry.labelEl.textContent = text;
           entry.lastText = text;

@@ -583,16 +583,86 @@ html, body {
   height: 22px;
   margin: 0 auto 2px;
   border: 1.5px solid #e6c087;
+  position: relative;
 }
 
-.marker.enemy .marker-box { border-color: #f06e58; transform: rotate(45deg); width: 18px; height: 18px; }
-.marker.enemy.locked .marker-box { border-color: #ff3824; box-shadow: 0 0 10px rgba(255, 56, 36, 0.85); }
+.marker-box .lc {
+  display: none;
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border-color: #ff4736;
+  border-style: solid;
+}
+.marker-box .lc.tl { top: -2px; left: -2px; border-width: 2.5px 0 0 2.5px; }
+.marker-box .lc.tr { top: -2px; right: -2px; border-width: 2.5px 2.5px 0 0; }
+.marker-box .lc.bl { bottom: -2px; left: -2px; border-width: 0 0 2.5px 2.5px; }
+.marker-box .lc.br { bottom: -2px; right: -2px; border-width: 0 2.5px 2.5px 0; }
+
+.marker-hp {
+  display: none;
+  width: 44px;
+  height: 3px;
+  margin: 2px auto;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.marker-hp-fill {
+  width: 100%;
+  height: 100%;
+  background: #ff4d42;
+  transform-origin: left center;
+}
+
+.marker.enemy .marker-box { border-color: #f06e58; transform: rotate(45deg); width: 16px; height: 16px; }
+.marker.enemy.locking .marker-box,
+.marker.radar.locking .marker-box {
+  width: 38px;
+  height: 38px;
+  border: 2px solid #fbbf24;
+  transform: rotate(0deg);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.55);
+  animation: lockPulse 0.45s ease-in-out infinite alternate;
+}
+.marker.enemy.locked .marker-box,
+.marker.radar.locked .marker-box {
+  width: 46px;
+  height: 46px;
+  border: none;
+  transform: rotate(0deg);
+  box-shadow: 0 0 18px rgba(255, 56, 36, 0.4);
+  animation: lockPulse 0.3s ease-in-out infinite alternate;
+}
+.marker.locked .marker-box .lc { display: block; }
+.marker.locked .marker-hp { display: block; }
+.marker.locked .marker-label {
+  color: #fff;
+  background: rgba(185, 28, 28, 0.88);
+  border: 1px solid #fca5a5;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-weight: 700;
+}
+.marker.locking .marker-label {
+  color: #fde68a;
+  background: rgba(16, 20, 28, 0.72);
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+
+@keyframes lockPulse {
+  from { transform: scale(1.06); }
+  to { transform: scale(0.95); }
+}
+
 .marker.radar .marker-box { border-color: #f5a649; }
 .marker.carrier .marker-box { border-color: var(--mint); border-radius: 50%; width: 18px; height: 18px; }
 .marker.waypoint .marker-box { border-color: #f0d28c; border-radius: 50%; width: 24px; height: 24px; }
 .marker.waypoint { display: flex; flex-direction: column-reverse; align-items: center; gap: 3px; }
 
 .marker-label {
+  font-size: 9px;
   color: #f4efe8;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
 }
@@ -750,6 +820,30 @@ html, body {
   font-weight: 600;
   letter-spacing: 0.14em;
   animation: blinkWarn 0.4s steps(2) infinite;
+}
+
+.m-oob-pill {
+  position: fixed;
+  top: 29%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(180, 108, 12, 0.88);
+  border: 1.5px solid #fde68a;
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+  z-index: 29;
+  animation: blinkWarn 0.65s steps(2) infinite;
+}
+.m-oob-pill.critical {
+  background: rgba(185, 28, 28, 0.92);
+  border-color: #fca5a5;
+  animation: blinkWarn 0.32s steps(2) infinite;
 }
 
 .m-kill-txt {
@@ -1124,6 +1218,15 @@ html, body {
   width: 7px;
   height: 7px;
   border: 1.5px solid #fff;
+}
+
+.m-tgt {
+  right: 84px;
+  bottom: 4px;
+  width: 44px;
+  height: 44px;
+  border-color: rgba(94, 216, 255, 0.55);
+  color: var(--cyan);
 }
 
 .m-flr {

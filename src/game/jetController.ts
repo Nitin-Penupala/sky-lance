@@ -287,6 +287,8 @@ export class PlayerJet {
     crashReason: string;
     crashNormal: Vector3;
     crashPos: Vector3;
+    oobWarning: 'none' | 'warn' | 'critical';
+    oobForcedTurn: boolean;
   } {
     const inCockpit = cameraMode === 'cockpit';
     this.cockpitFrame.setEnabled(inCockpit);
@@ -400,12 +402,26 @@ export class PlayerJet {
 
     this.position.addInPlace(this.velocity.scale(dt));
 
-    // Soft world horizontal boundary (turn back gently before edge)
-    const maxR = 4000;
-    if (Math.abs(this.position.x) > maxR) this.position.x = Math.sign(this.position.x) * maxR;
-    if (this.position.z > 3900) this.position.z = 3900;
-    if (this.position.z < -3600) this.position.z = -3600;
-    if (this.position.y > 1450) this.position.y = 1450;
+    // Massive 27 km x 27 km open airspace sandbox & 4,500 m ceiling with smart OOB warning
+    const distFromCenter = Math.hypot(this.position.x, this.position.z - 600);
+    let oobWarning: 'none' | 'warn' | 'critical' = 'none';
+    let oobForcedTurn = false;
+    if (distFromCenter > 12800 || this.position.y > 4320) {
+      oobWarning = 'critical';
+    } else if (distFromCenter > 10600 || this.position.y > 3950) {
+      oobWarning = 'warn';
+    }
+    // Hard outer wall safety clamp
+    if (distFromCenter > 13600) {
+      const s = 13600 / distFromCenter;
+      this.position.x *= s;
+      this.position.z = 600 + (this.position.z - 600) * s;
+      oobForcedTurn = true;
+    }
+    if (this.position.y > 4500) {
+      this.position.y = 4500;
+      if (this.flightPitch < 0) this.flightPitch *= 0.5;
+    }
 
     // Multi-point airframe crash detection (nose, center fuselage, left & right wingtips)
     // Any terrain, canyon valley wall, ridge, or sea collision = INSTANT KILL
@@ -479,6 +495,27 @@ export class PlayerJet {
     this.root.rotationQuaternion = this.rotation;
     this.root.computeWorldMatrix(true);
 
-    return { crashed, crashReason, crashNormal, crashPos };
+    return { crashed, crashReason, crashNormal, crashPos, oobWarning, oobForcedTurn };
+  }
+
+  /**
+   * Dramatic autopilot bank/turn-back toward the center of Solara airspace after repeated OOB warnings.
+   */
+  public forceReturnToAirspace() {
+    const toCenterX = 0 - this.position.x;
+    const toCenterZ = 600 - this.position.z;
+    this.headingYaw = Math.atan2(toCenterX, toCenterZ);
+    this.flightBank = 0.85; // crisp dramatic wing-over bank visual
+    this.flightPitch = this.position.y > 3800 ? 0.25 : 0; // gentle dive if at ceiling
+    this.yawRate = 0;
+    this.pitchRate = 0;
+    this.position.x *= 0.94;
+    this.position.z = 600 + (this.position.z - 600) * 0.94;
+    if (this.position.y > 4200) this.position.y = 4150;
+    this.rotation = Quaternion.RotationYawPitchRoll(this.headingYaw, this.flightPitch, this.flightBank);
+    this.root.position.copyFrom(this.position);
+    this.root.rotationQuaternion = this.rotation;
+    this.root.computeWorldMatrix(true);
+    this.velocity.copyFrom(this.getForward().scale(this.speed));
   }
 }

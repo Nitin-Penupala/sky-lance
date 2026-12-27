@@ -84,29 +84,36 @@ export class EnemyJet {
     }
     this.lastDistToPlayer = dist;
 
-    // Smooth AI state transitions with combat leash so bandits NEVER wander off map or vanish!
+    // Smooth AI state transitions with STRICT arena containment (ZERO runaway bandits!)
     const distFromPatrol = Vector3.Distance(this.position, this.patrolCenter);
-    if (incomingMissileDist < 420) {
-      this.aiState = 'break';
-      this.stateTimer = 0;
-    } else if (dist > 2300 || distFromPatrol > 2400) {
-      // Leash: immediately bank back toward the player / canyon arena
+    const arenaR = Math.hypot(this.position.x, this.position.z - 900);
+    if (arenaR > 4200 || distFromPatrol > 3400) {
+      // Hard leash back toward patrol center inside active airspace
       this.aiState = 'pursue';
       this.stateTimer = 0;
-    } else if (dist < 1650 && this.aiState === 'patrol') {
+    } else if (incomingMissileDist < 420) {
+      this.aiState = 'break';
+      this.stateTimer = 0;
+    } else if (dist > 2600) {
+      this.aiState = 'pursue';
+      this.stateTimer = 0;
+    } else if (dist < 1850 && this.aiState === 'patrol') {
       this.aiState = 'pursue';
       this.stateTimer = 0;
     } else if (this.aiState === 'pursue' && dist < 240) {
       this.aiState = 'evade';
       this.stateTimer = 0;
     } else if ((this.aiState === 'evade' || this.aiState === 'break') && this.stateTimer > 3.6) {
-      this.aiState = dist < 2600 ? 'pursue' : 'patrol';
+      this.aiState = dist < 2800 ? 'pursue' : 'patrol';
       this.stateTimer = 0;
     }
 
-    // Choose desired target point
+    // Choose desired target point (keep patrol/pursue firmly inside combat airspace!)
     let goal = this.patrolCenter.clone();
-    if (this.aiState === 'patrol') {
+    if (arenaR > 4200 || distFromPatrol > 3600) {
+      goal.set(this.patrolCenter.x, Math.min(900, Math.max(220, this.patrolCenter.y)), this.patrolCenter.z);
+      this.speed += (210 - this.speed) * dt;
+    } else if (this.aiState === 'patrol') {
       this.patrolAngle += dt * 0.22;
       goal.set(
         this.patrolCenter.x + Math.cos(this.patrolAngle) * 760,
@@ -148,12 +155,20 @@ export class EnemyJet {
     this.velocity = this.getForward().scale(this.speed);
     this.position.addInPlace(this.velocity.scale(dt));
 
-    // Hard ground safety floor & max combat ceiling
+    // Hard ground safety floor, max combat ceiling & hard horizontal sandbox containment
     const curFloor = Math.max(0, getTerrainHeight(this.position.x, this.position.z));
-    if (this.position.y < curFloor + 28) {
-      this.position.y = curFloor + 28;
-    } else if (this.position.y > 760) {
-      this.position.y = 760;
+    if (this.position.y < curFloor + 32) {
+      this.position.y = curFloor + 32;
+    } else if (this.position.y > 1400) {
+      this.position.y = 1400;
+    }
+    const curArenaR = Math.hypot(this.position.x, this.position.z - 900);
+    if (curArenaR > 5400) {
+      const k = 5400 / curArenaR;
+      this.position.x *= k;
+      this.position.z = 900 + (this.position.z - 900) * k;
+      const inward = new Vector3(-this.position.x, 0, 900 - this.position.z).normalize();
+      this.rotation = Quaternion.FromLookDirectionLH(inward, Vector3.Up());
     }
 
     this.root.position.copyFrom(this.position);

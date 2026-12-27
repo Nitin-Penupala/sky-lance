@@ -359,7 +359,7 @@ function buildOceanMesh(scene: Scene, sunDir: Vector3): { mesh: Mesh; mat: Shade
   registerOceanShaders();
   const mesh = MeshBuilder.CreateGround(
     'coastal_ocean',
-    { width: 22000, height: 22000, subdivisions: 96 },
+    { width: 52000, height: 52000, subdivisions: 96 },
     scene
   );
   mesh.position.y = 0;
@@ -545,7 +545,7 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
     `;
   }
 
-  const skyMesh = MeshBuilder.CreateSphere('skyBox', { diameter: 28000, segments: 32, sideOrientation: Mesh.BACKSIDE }, scene);
+  const skyMesh = MeshBuilder.CreateSphere('skyBox', { diameter: 56000, segments: 32, sideOrientation: Mesh.BACKSIDE }, scene);
   const skyMat = new ShaderMaterial(
     'skyShader',
     scene,

@@ -118,6 +118,8 @@ export interface HudSnapshot {
   tutorialTitle: string;
   tutorialBody: string;
   tutorialTarget: '' | 'stick' | 'throttle' | 'gun' | 'msl' | 'flr';
+  oobWarning: 'none' | 'warn' | 'critical';
+  oobCountdown: number; // seconds left before auto-turnback
 }
 
 export interface PerfSnapshot {
