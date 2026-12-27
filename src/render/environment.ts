@@ -455,8 +455,8 @@ function buildClouds(scene: Scene, count: number): { root: TransformNode; meshes
     return (seed - 1) / 2147483646;
   };
 
-  // Create lush multi-layered 3D cumulus decks at low, mid, and high altitudes (including right over the canyon!)
-  const total = Math.max(count, 42);
+  // Create multi-layered cumulus decks respecting preset count (cuts massive mobile overdraw!)
+  const total = Math.max(8, Math.min(36, count));
   for (let i = 0; i < total; i++) {
     const clusterX = (rnd() - 0.5) * 6400;
     const clusterY = i < 14 ? 220 + rnd() * 140 : 340 + rnd() * 440;
@@ -606,23 +606,26 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
   hemiLight.diffuse = new Color3(0.70, 0.78, 0.92);
   hemiLight.groundColor = new Color3(0.46, 0.31, 0.21);
 
-  // Cascaded shadow generator for crisp hero + canyon shadows
+  // Cascaded shadow generator (mobile uses lean 2-cascade QUALITY_LOW for crisp fps!)
+  const isMobileEnv =
+    Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()) ||
+    window.matchMedia('(pointer: coarse)').matches;
   let shadowGenerator: CascadedShadowGenerator | null = null;
   if (preset.enableShadows) {
-    shadowGenerator = new CascadedShadowGenerator(preset.shadowMapSize, sunLight);
-    shadowGenerator.numCascades = preset.shadowCascades;
+    shadowGenerator = new CascadedShadowGenerator(isMobileEnv ? Math.min(1024, preset.shadowMapSize) : preset.shadowMapSize, sunLight);
+    shadowGenerator.numCascades = isMobileEnv ? 2 : preset.shadowCascades;
     shadowGenerator.lambda = 0.78;
-    shadowGenerator.autoCalcDepthBounds = true;
-    shadowGenerator.shadowMaxZ = 1800;
+    shadowGenerator.autoCalcDepthBounds = !isMobileEnv;
+    shadowGenerator.shadowMaxZ = isMobileEnv ? 1100 : 1800;
     shadowGenerator.cascadeBlendPercentage = 0.08;
     shadowGenerator.stabilizeCascades = true;
-    shadowGenerator.filteringQuality = CascadedShadowGenerator.QUALITY_MEDIUM;
+    shadowGenerator.filteringQuality = isMobileEnv ? CascadedShadowGenerator.QUALITY_LOW : CascadedShadowGenerator.QUALITY_MEDIUM;
     shadowGenerator.bias = 0.0025;
     shadowGenerator.normalBias = 0.04;
     shadowGenerator.darkness = 0.28;
   }
 
-  let terrain = buildTerrainMesh(scene, preset.terrainSubdivisions);
+  let terrain = buildTerrainMesh(scene, isMobileEnv ? Math.min(156, preset.terrainSubdivisions) : preset.terrainSubdivisions);
   const { mesh: ocean, mat: oceanMat } = buildOceanMesh(scene, sunDirection);
   const clouds = buildClouds(scene, preset.cloudLayers);
   const cloudMeshes = clouds.meshes;
@@ -631,16 +634,16 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
     oceanMat.setFloat('uTime', time);
     oceanMat.setVector3('uCamPos', camPos);
 
-    // Drift clouds gently with the coastal sunrise breeze
+    // Drift clouds gently with the coastal sunrise breeze (skip disabled clouds!)
     for (let i = 0; i < cloudMeshes.length; i++) {
       const c = cloudMeshes[i];
+      if (!c.isEnabled()) continue;
       c.position.x += 0.012 * (i % 3 + 1);
       if (c.position.x > 3400) c.position.x = -3400;
-      // Soft fade when flying right through a cloud
-      const d = Vector3.Distance(c.position, camPos);
-      if (d < 220) {
-        c.visibility = Math.max(0.08, (d - 45) / 175);
-      } else {
+      const d = Vector3.DistanceSquared(c.position, camPos);
+      if (d < 48400) {
+        c.visibility = Math.max(0.08, (Math.sqrt(d) - 45) / 175);
+      } else if (c.visibility !== 1.0) {
         c.visibility = 1.0;
       }
     }
@@ -688,14 +691,14 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
       shadowGenerator = null;
     }
     if (next.enableShadows) {
-      shadowGenerator = new CascadedShadowGenerator(next.shadowMapSize, sunLight);
-      shadowGenerator.numCascades = next.shadowCascades;
+      shadowGenerator = new CascadedShadowGenerator(isMobileEnv ? Math.min(1024, next.shadowMapSize) : next.shadowMapSize, sunLight);
+      shadowGenerator.numCascades = isMobileEnv ? 2 : next.shadowCascades;
       shadowGenerator.lambda = 0.78;
-      shadowGenerator.autoCalcDepthBounds = true;
-      shadowGenerator.shadowMaxZ = 1800;
+      shadowGenerator.autoCalcDepthBounds = !isMobileEnv;
+      shadowGenerator.shadowMaxZ = isMobileEnv ? 1100 : 1800;
       shadowGenerator.cascadeBlendPercentage = 0.08;
       shadowGenerator.stabilizeCascades = true;
-      shadowGenerator.filteringQuality = CascadedShadowGenerator.QUALITY_MEDIUM;
+      shadowGenerator.filteringQuality = isMobileEnv ? CascadedShadowGenerator.QUALITY_LOW : CascadedShadowGenerator.QUALITY_MEDIUM;
       shadowGenerator.bias = 0.0025;
       shadowGenerator.normalBias = 0.04;
       shadowGenerator.darkness = 0.28;

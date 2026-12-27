@@ -287,13 +287,16 @@ export class PlayerJet {
     if (input.toggleCanopy) this.canopyOpen = !this.canopyOpen;
     this.flareCooldown = Math.max(0, this.flareCooldown - dt);
 
-    // Smooth throttle ramp (feels weighty & predictable holding touch ▲/▼ chevrons)
-    if (input.throttleDelta !== 0) {
+    // Smooth throttle ramp or direct slider target (Metalstorm-style right-thumb drag rail!)
+    const maxThr = input.afterburner ? 1.32 : 1.0;
+    if (input.throttleTarget !== null && input.throttleTarget !== undefined) {
+      const clampedT = Math.max(0.22, Math.min(maxThr, input.throttleTarget));
+      this.throttle += (clampedT - this.throttle) * Math.min(1, dt * 6.5);
+    } else if (input.throttleDelta !== 0) {
       this.throttle += input.throttleDelta * dt * 0.48;
     } else if (this.throttle > 1.0 && !input.afterburner) {
       this.throttle -= dt * 0.35;
     }
-    const maxThr = input.afterburner ? 1.32 : 1.0;
     this.throttle = Math.max(0.22, Math.min(maxThr, this.throttle));
     this.afterburner = input.afterburner || this.throttle > 1.02;
 

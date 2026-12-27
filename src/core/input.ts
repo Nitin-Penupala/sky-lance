@@ -3,6 +3,7 @@ export interface ControlInput {
   roll: number; // -1..1 (positive = bank right)
   yaw: number; // -1..1 (positive = rudder right)
   throttleDelta: number; // -1..1
+  throttleTarget?: number | null; // optional direct 0..1.32 target (mobile throttle slider)
   afterburner: boolean;
   fireCannon: boolean;
   fireMissile: boolean;
@@ -37,6 +38,7 @@ export class InputManager {
   private smoothPitch = 0;
   private smoothRoll = 0;
   private touchThrottleDelta = 0;
+  private touchThrottleTarget: number | null = null;
   private touchFire = false;
   private touchAfterburner = false;
 
@@ -126,6 +128,7 @@ export class InputManager {
     this.smoothPitch = 0;
     this.smoothRoll = 0;
     this.touchThrottleDelta = 0;
+    this.touchThrottleTarget = null;
     this.touchFire = false;
     this.touchAfterburner = false;
     this.pointerX = 0;
@@ -147,6 +150,17 @@ export class InputManager {
 
   public setTouchThrottle(delta: number) {
     this.touchThrottleDelta = Math.max(-1, Math.min(1, delta));
+    this.touchThrottleTarget = null;
+  }
+
+  public setTouchThrottleTarget(target01: number | null) {
+    if (target01 === null) {
+      this.touchThrottleTarget = null;
+      return;
+    }
+    // Map slider 0..1 cleanly to idle..afterburner (0.1..1.32)
+    this.touchThrottleTarget = 0.1 + Math.max(0, Math.min(1, target01)) * 1.22;
+    this.touchAfterburner = target01 >= 0.84;
   }
 
   public setTouchFire(firing: boolean) {
@@ -228,9 +242,10 @@ export class InputManager {
     if (this.keys.has('Minus') || this.keys.has('NumpadSubtract')) out.throttleDelta -= 1;
 
     out.fireCannon = this.keys.has('Space') || this.mouseDownLeft || this.touchFire;
+    out.throttleTarget = this.touchThrottleTarget;
     if (this.touchAfterburner) {
       out.afterburner = true;
-      out.throttleDelta = 1;
+      if (this.touchThrottleTarget === null) out.throttleDelta = 1;
     }
     if (this.mouseDownRight) out.fireMissile = true;
 

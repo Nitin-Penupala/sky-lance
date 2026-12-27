@@ -80,13 +80,15 @@ export class PostPipeline {
       window.matchMedia('(pointer: coarse)').matches;
 
     this.baseExposure = preset.exposure;
-    this.defaultPipeline.fxaaEnabled = preset.fxaaEnabled || isMobileGpu;
-    this.defaultPipeline.bloomEnabled = preset.bloomEnabled;
-    this.defaultPipeline.sharpenEnabled = preset.sharpenEnabled || isMobileGpu;
+    // High-FPS Android tuning: lean single-sample pipeline, lightweight bloom only on High/Ultra, crisp sharpen
+    this.defaultPipeline.fxaaEnabled = isMobileGpu ? preset.id !== 'Low' : preset.fxaaEnabled;
+    this.defaultPipeline.bloomEnabled = isMobileGpu ? preset.id === 'High' || preset.id === 'Ultra' : preset.bloomEnabled;
+    this.defaultPipeline.bloomScale = isMobileGpu ? 0.32 : 0.5;
+    this.defaultPipeline.bloomKernel = isMobileGpu ? 32 : 64;
+    this.defaultPipeline.sharpenEnabled = isMobileGpu ? preset.id !== 'Low' : preset.sharpenEnabled;
     this.defaultPipeline.grainEnabled = preset.grainEnabled && !isMobileGpu;
     this.defaultPipeline.imageProcessing.exposure = preset.exposure;
-    // Crisp high-efficiency sharpen for jet panel lines & terrain without heavy 4x HDR MSAA tax on mobile Adreno/Mali!
-    this.defaultPipeline.sharpen.edgeAmount = isMobileGpu ? 0.44 : 0.28;
+    this.defaultPipeline.sharpen.edgeAmount = isMobileGpu ? 0.38 : 0.28;
     this.defaultPipeline.sharpen.colorAmount = 0.92;
     this.defaultPipeline.samples = isMobileGpu ? 1 : preset.id === 'Ultra' ? 4 : preset.id === 'High' ? 2 : 1;
 

@@ -12,6 +12,7 @@ import {
 } from '@babylonjs/core';
 import { loadNormalizedModel } from '../assets/loader';
 import { AudioEngine } from '../core/audio';
+import { haptics } from '../core/haptics';
 import { InputManager } from '../core/input';
 import { PerfMonitor } from '../core/perf';
 import { QUALITY_PRESETS, pickPresetFromBenchFps } from '../core/presets';
@@ -184,10 +185,10 @@ export class SkyLanceGame {
     const isNativeMobile = Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
     const needsScreenshotBuffer = Boolean(this.shotParam) || this.showPerf || this.botMode;
 
-    this.engine = new Engine(canvas, true, {
+    this.engine = new Engine(canvas, !isNativeMobile, {
       preserveDrawingBuffer: needsScreenshotBuffer,
-      stencil: true,
-      antialias: true,
+      stencil: false,
+      antialias: !isNativeMobile,
       powerPreference: 'high-performance',
       adaptToDeviceRatio: true,
     });
@@ -196,6 +197,9 @@ export class SkyLanceGame {
     this.applySmartScaling(preset.id);
 
     this.scene = new Scene(this.engine);
+    this.scene.skipPointerMovePicking = true;
+    this.scene.pointerMovePredicate = () => false;
+    this.scene.skipFrustumClipping = false;
     // ~42mm equivalent cinematic FOV
     this.camera = new UniversalCamera('mainCam', new Vector3(0, 130, -1460), this.scene);
     this.camera.fov = 0.72; // ~41 degrees vertical FOV
@@ -527,16 +531,25 @@ export class SkyLanceGame {
   }
 
   private applySmartScaling(presetId: QualityPresetId) {
-    // True native-DPR scaling! On DPR=3 phones (e.g. OnePlus Nord 5), scaling=1.0 rendered at CSS 933x424 (blurry!).
-    // Using 1/targetDpr gives razor-sharp 1500-2100px native crispness while capping runaway 3x pixel fill.
+    // Balanced high-FPS native-DPR scaling: crisp 1200–1750px wide on DPR=3 phones without starving the GPU!
     const dpr = window.devicePixelRatio || 1;
     let targetDpr = 1.0;
-    if (presetId === 'Ultra') targetDpr = Math.min(2.15, dpr);
-    else if (presetId === 'High') targetDpr = Math.min(1.75, dpr);
-    else if (presetId === 'Medium') targetDpr = Math.min(1.35, dpr);
+    if (presetId === 'Ultra') targetDpr = Math.min(1.85, dpr);
+    else if (presetId === 'High') targetDpr = Math.min(1.55, dpr);
+    else if (presetId === 'Medium') targetDpr = Math.min(1.25, dpr);
     else targetDpr = Math.min(1.0, dpr);
     const level = 1 / Math.max(0.75, targetDpr);
     this.engine.setHardwareScalingLevel(level);
+  }
+
+  public toggleMute(): boolean {
+    if (this.settings.masterVolume > 0.01) {
+      this.updateSettings({ masterVolume: 0 });
+      return true;
+    } else {
+      this.updateSettings({ masterVolume: 0.85 });
+      return false;
+    }
   }
 
   public setQuality(presetId: QualityPresetId, persist = true) {
@@ -1250,6 +1263,7 @@ export class SkyLanceGame {
           this.cameraRig.addShake(1.6, 12);
           this.vfx.spawnCrashDebris(crashInfo.crashPos, this.player.velocity, crashInfo.crashNormal);
           this.audio.playExplosion(8);
+          haptics.impact();
           this.showSubtitle({
             speaker: 'CONTROL',
             text: `Lance One, signal lost — ${this.defeatReason.toLowerCase()}.`,
@@ -1300,6 +1314,7 @@ export class SkyLanceGame {
           this.player.missiles--;
           this.cameraRig.addShake(0.42, 18);
           this.lastActionTime = this.elapsed;
+          haptics.missile();
         }
 
         // Deploy flares
@@ -1315,6 +1330,7 @@ export class SkyLanceGame {
           this.cameraRig.addShake(0.18, 22);
           this.lastActionTime = this.elapsed;
           this.audio.playFlarePop();
+          haptics.flare();
         }
 
         // Check canyon checkpoints
@@ -1483,9 +1499,9 @@ export class SkyLanceGame {
       this.env.update(this.elapsed, this.camera.position, this.player.position.y);
       this.scene.render();
 
-      // Throttle React/DOM UI updates to ~20 Hz so render loop stays razor fast
-      this.uiAccum += dt;
-      if (this.uiAccum >= 0.05) {
+      // Throttle UI updates to ~16 Hz so mobile render loop stays silky-smooth
+      this.uiAccum += realDt;
+      if (this.uiAccum >= 0.062) {
         this.uiAccum = 0;
         const enemiesLeft = this.enemies.filter((e) => e.alive).length;
         const radarsLeft = this.world.radars.filter((r) => r.alive).length;

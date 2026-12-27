@@ -1,14 +1,27 @@
 import { CREDITS_LIST, HDRI_ASSET } from '../assets/manifest';
+import { haptics, setHapticsEnabled } from '../core/haptics';
 import { GameSettings, HudSnapshot, PerfSnapshot, QualityPresetId } from '../core/types';
 import { SkyLanceGame } from '../game/game';
 import { STORY_CHAPTERS } from '../game/story';
 import { WORLD_ZONES, ZoneId } from '../game/worldZones';
+
+const CONTROL_STYLE_KEY = 'sky_lance_stick_style';
+const HAPTICS_KEY = 'sky_lance_haptics';
+
+interface MarkerDom {
+  el: HTMLElement;
+  labelEl: HTMLElement;
+  lastCls: string;
+  lastText: string;
+}
 
 export class UIController {
   private root: HTMLElement;
   private game: SkyLanceGame;
   private modal: 'none' | 'settings' | 'credits' | 'map' | 'chapters' = 'none';
   private loadingEl: HTMLElement;
+  private loadingFillEl: HTMLElement | null = null;
+  private loadingPct = 10;
   private titleEl: HTMLElement;
   private hudEl: HTMLElement;
   private markersEl: HTMLElement;
@@ -23,17 +36,78 @@ export class UIController {
   private subtitleEl: HTMLElement;
   private creditsRollEl: HTMLElement;
   private mobileMode = false;
+  private dynamicStick = true;
+  private hapticsOn = true;
+  private lastLocked = false;
+  private lastSubtitleKey = '';
+  private lastEndKey = '';
+  private lastTitleChapter = -1;
+  private markerPool = new Map<string, MarkerDom>();
+  private mRadarBlipsInit = false;
+  private dMinimapInit = false;
+  private dMinimapPlayer: HTMLElement | null = null;
+
+  // Cached mobile HUD nodes (zero querySelector thrash per frame!)
+  private mSpd: HTMLElement | null = null;
+  private mAlt: HTMLElement | null = null;
+  private mHpTxt: HTMLElement | null = null;
+  private mHpFill: HTMLElement | null = null;
+  private mMslBtn: HTMLElement | null = null;
+  private mMslCnt: HTMLElement | null = null;
+  private mMslFill: HTMLElement | null = null;
+  private mAmmoCnt: HTMLElement | null = null;
+  private mAmmoFill: HTMLElement | null = null;
+  private mFlrBtn: HTMLElement | null = null;
+  private mFlrCnt: HTMLElement | null = null;
+  private mThrFill: HTMLElement | null = null;
+  private mThrKnob: HTMLElement | null = null;
+  private mThrTxt: HTMLElement | null = null;
+  private mObjPill: HTMLElement | null = null;
+  private mObjTxt: HTMLElement | null = null;
+  private mWarnPill: HTMLElement | null = null;
+  private mKillTxt: HTMLElement | null = null;
+  private mCamBtn: HTMLElement | null = null;
+  private thrDragging = false;
+  private lastAbDetent = false;
+
+  // Cached desktop HUD nodes
+  private dMission: HTMLElement | null = null;
+  private dHdg: HTMLElement | null = null;
+  private dCam: HTMLElement | null = null;
+  private dSpd: HTMLElement | null = null;
+  private dAb: HTMLElement | null = null;
+  private dAlt: HTMLElement | null = null;
+  private dG: HTMLElement | null = null;
+  private dHpTxt: HTMLElement | null = null;
+  private dHpFill: HTMLElement | null = null;
+  private dThrFill: HTMLElement | null = null;
+  private dAmmo: HTMLElement | null = null;
+  private dMsl: HTMLElement | null = null;
+  private dFlr: HTMLElement | null = null;
+  private dKill: HTMLElement | null = null;
+  private dStall: HTMLElement | null = null;
+  private dRepair: HTMLElement | null = null;
+  private dWarn: HTMLElement | null = null;
+  private dSlowmo: HTMLElement | null = null;
 
   constructor(root: HTMLElement, game: SkyLanceGame) {
     this.root = root;
     this.game = game;
 
-    this.loadingEl = this.el('div', 'screen-overlay');
+    try {
+      this.dynamicStick = localStorage.getItem(CONTROL_STYLE_KEY) !== 'fixed';
+      this.hapticsOn = localStorage.getItem(HAPTICS_KEY) !== '0';
+    } catch {
+      // private mode
+    }
+    setHapticsEnabled(this.hapticsOn);
+
+    this.loadingEl = this.el('div', 'splash-screen');
     this.titleEl = this.el('div', 'title-screen');
     this.hudEl = this.el('div', 'hud-layer');
-    this.markersEl = this.el('div', 'hud-layer');
-    this.pauseEl = this.el('div', 'screen-overlay');
-    this.endEl = this.el('div', 'screen-overlay');
+    this.markersEl = this.el('div', 'hud-layer markers-layer');
+    this.pauseEl = this.el('div', 'sheet-backdrop');
+    this.endEl = this.el('div', 'sheet-backdrop');
     this.perfEl = this.el('div', 'perf-overlay');
     this.touchEl = this.el('div', 'touch-controls');
     this.gVigEl = this.el('div', 'g-vignette');
@@ -46,10 +120,16 @@ export class UIController {
     this.buildCreditsRoll();
 
     this.loadingEl.innerHTML = `
-      <div class="title-eyebrow">INITIALIZING FLIGHT SYSTEMS</div>
-      <div class="title-logo" style="font-size:56px;">SKY LANCE</div>
-      <div id="loading-msg" style="margin-top:16px;font-family:'JetBrains Mono',monospace;font-size:12px;color:#e4b57a;">Loading assets...</div>
+      <div class="splash-center">
+        <svg class="wing-emblem" width="76" height="28" viewBox="0 0 120 44" fill="none">
+          <path d="M60 6 L72 22 L116 14 L82 28 L66 26 L60 38 L54 26 L38 28 L4 14 L48 22 Z" fill="#f0b86b"/>
+        </svg>
+        <div class="splash-title">SKY LANCE</div>
+        <div class="splash-track"><div class="splash-fill" id="splash-fill" style="width:12%;"></div></div>
+        <div id="loading-msg" class="splash-msg">Initializing flight systems...</div>
+      </div>
     `;
+    this.loadingFillEl = this.loadingEl.querySelector('#splash-fill');
 
     const params = new URLSearchParams(window.location.search);
     const isNativeAndroid = Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
@@ -88,6 +168,30 @@ export class UIController {
     this.pauseEl.style.display = 'none';
     this.endEl.style.display = 'none';
     this.perfEl.style.display = game.showPerf ? 'flex' : 'none';
+
+    // Native Android back button & keyboard shortcuts
+    document.addEventListener('backbutton', (e) => {
+      e.preventDefault();
+      this.handleBackAction();
+    });
+  }
+
+  private handleBackAction() {
+    if (this.modal !== 'none') {
+      haptics.tap();
+      this.modal = 'none';
+      if (this.game.phase === 'title') this.pauseEl.style.display = 'none';
+      else this.renderPauseModal(false);
+      return;
+    }
+    if (this.game.phase === 'playing') {
+      haptics.tap();
+      if (this.game.cameraRig.photo.active) this.game.togglePhotoMode(false);
+      else this.game.togglePause();
+    } else if (this.game.phase === 'paused') {
+      haptics.tap();
+      this.game.togglePause();
+    }
   }
 
   private el(tag: string, cls: string) {
@@ -98,45 +202,93 @@ export class UIController {
 
   private buildTitle() {
     const resumeCh = this.game.storySave.currentChapter || 1;
+    this.lastTitleChapter = resumeCh;
     const chDef = STORY_CHAPTERS[resumeCh - 1] ?? STORY_CHAPTERS[0];
+    const muted = this.game.settings.masterVolume <= 0.01;
+
     this.titleEl.innerHTML = `
-      <div>
-        <div class="title-eyebrow">CARRIER STRIKE GROUP · SOLARA ARCHIPELAGO</div>
-        <div class="title-logo">SKY LANCE</div>
-        <div class="title-sub">A prototype test pilot forced into war across desert canyons, city skylines, radar ridges, and storm fronts.</div>
-        <div class="btn-row">
-          <button class="btn btn-primary" id="btn-launch">${resumeCh > 1 ? `Resume Ch.${resumeCh}: ${chDef.title}` : 'Launch Campaign'}</button>
-          <button class="btn" id="btn-title-chapters">Chapters</button>
-          <button class="btn" id="btn-title-settings">Settings</button>
-          <button class="btn" id="btn-title-credits">Credits</button>
+      <div class="t-topbar">
+        <div class="t-brand">
+          <svg width="34" height="16" viewBox="0 0 120 44" fill="none">
+            <path d="M60 6 L72 22 L116 14 L82 28 L66 26 L60 38 L54 26 L38 28 L4 14 L48 22 Z" fill="#f0b86b"/>
+          </svg>
+          <span class="t-brand-name">SKY LANCE</span>
+        </div>
+        <div class="t-top-icons">
+          <button class="t-badge-btn" id="btn-title-qual" aria-label="Quality">${this.game.settings.quality.toUpperCase()}</button>
+          <button class="t-circle-btn" id="btn-title-mute" aria-label="Audio">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+              ${muted ? '<line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>' : '<path d="M15.5 8.5a5 5 0 010 7"/><path d="M19 5a9 9 0 010 14"/>'}
+            </svg>
+          </button>
+          <button class="t-circle-btn" id="btn-title-credits" aria-label="Credits">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="7.5" r="0.6" fill="currentColor"/>
+            </svg>
+          </button>
+          <button class="t-circle-btn" id="btn-title-settings" aria-label="Settings">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.65.24 1.15.81 1.32 1.5.1.38.18.78.18 1.5s-.08 1.12-.18 1.5c-.17.69-.67 1.26-1.32 1.5z"/>
+            </svg>
+          </button>
         </div>
       </div>
-      <div class="controls-strip">
-        <span><b>W/S</b> Pitch</span>
-        <span><b>A/D</b> Roll</span>
-        <span><b>Q/Z</b> Yaw</span>
-        <span><b>SHIFT/CTRL</b> Throttle / AB</span>
-        <span><b>SPACE</b> Cannon</span>
-        <span><b>M</b> Missile</span>
-        <span><b>F</b> Flares</span>
-        <span><b>C</b> Camera</span>
-        <span><b>N</b> Map</span>
-        <span><b>ESC</b> Pause</span>
+
+      <div class="t-dock">
+        <button class="t-mission-pill" id="btn-title-chapters">
+          <div class="t-mp-kicker">SOLARA CAMPAIGN · CH.${resumeCh}</div>
+          <div class="t-mp-title">${chDef.title.toUpperCase()}</div>
+          <span class="t-mp-chev">›</span>
+        </button>
+
+        <div class="t-play-wrap">
+          <div class="controls-strip">
+            <span><b>W/S</b> Pitch</span>
+            <span><b>A/D</b> Roll</span>
+            <span><b>SHIFT</b> A/B</span>
+            <span><b>SPACE</b> Gun</span>
+            <span><b>M</b> Msl</span>
+            <span><b>F</b> Flare</span>
+          </div>
+          <button class="t-play-btn" id="btn-launch">
+            <span>${resumeCh > 1 ? 'SORTIE' : 'PLAY'}</span>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+          </button>
+        </div>
       </div>
     `;
 
-    this.titleEl.querySelector('#btn-launch')?.addEventListener('click', () => this.game.startMission());
+    this.titleEl.querySelector('#btn-launch')?.addEventListener('click', () => {
+      haptics.tap();
+      this.game.startMission();
+    });
     this.titleEl.querySelector('#btn-title-chapters')?.addEventListener('click', () => {
+      haptics.tap();
       this.modal = 'chapters';
       this.renderPauseModal(true);
     });
     this.titleEl.querySelector('#btn-title-settings')?.addEventListener('click', () => {
+      haptics.tap();
       this.modal = 'settings';
       this.renderPauseModal(true);
     });
     this.titleEl.querySelector('#btn-title-credits')?.addEventListener('click', () => {
+      haptics.tap();
       this.modal = 'credits';
       this.renderPauseModal(true);
+    });
+    this.titleEl.querySelector('#btn-title-mute')?.addEventListener('click', () => {
+      haptics.toggle();
+      this.game.toggleMute();
+      this.buildTitle();
+    });
+    this.titleEl.querySelector('#btn-title-qual')?.addEventListener('click', () => {
+      haptics.toggle();
+      const order: QualityPresetId[] = ['Low', 'Medium', 'High', 'Ultra'];
+      const next = order[(order.indexOf(this.game.settings.quality) + 1) % order.length];
+      this.game.setQuality(next);
+      this.buildTitle();
     });
   }
 
@@ -144,7 +296,7 @@ export class UIController {
     const models = CREDITS_LIST.map((c) => `<div><b>${c.name}</b> — ${c.author} (${c.license})</div>`).join('');
     this.creditsRollEl.innerHTML = `
       <div class="credits-roll">
-        <div style="font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:0.26em;color:#e4b57a;">END OF SORTIE</div>
+        <div style="font-family:var(--mono);font-size:12px;letter-spacing:0.26em;color:#f0b86b;">END OF SORTIE</div>
         <h2>SKY LANCE</h2>
         <div>Not bad for a test flight.</div>
         <h3>3D MODELS PROVIDED BY SKETCHFAB</h3>
@@ -152,10 +304,10 @@ export class UIController {
         <h3>ENVIRONMENT HDRI</h3>
         <div><b>${HDRI_ASSET.name}</b> — ${HDRI_ASSET.author} (${HDRI_ASSET.license})</div>
         <h3>AUDIO & MUSIC</h3>
-        <div>Procedural adaptive orchestral score & Web Audio synthesizer (custom slot: public/audio/music/score.mp3)</div>
+        <div>Procedural adaptive orchestral score & Web Audio synthesizer</div>
         <h3>ENGINE & PHYSICS</h3>
         <div>Babylon.js (Apache 2.0) · Havok Physics (MIT) · glTF-Transform · Vite</div>
-        <div style="margin-top:34px;color:#e4b57a;font-size:14px;">THANK YOU FOR FLYING</div>
+        <div style="margin-top:34px;color:#f0b86b;font-size:14px;">THANK YOU FOR FLYING</div>
       </div>
     `;
   }
@@ -201,6 +353,25 @@ export class UIController {
         </div>
       </div>
     `;
+    this.dMission = this.hudEl.querySelector('#hud-mission');
+    this.dHdg = this.hudEl.querySelector('#hud-hdg');
+    this.dCam = this.hudEl.querySelector('#btn-cam');
+    this.dSpd = this.hudEl.querySelector('#hud-spd');
+    this.dAb = this.hudEl.querySelector('#hud-ab');
+    this.dAlt = this.hudEl.querySelector('#hud-alt');
+    this.dG = this.hudEl.querySelector('#hud-g');
+    this.dHpTxt = this.hudEl.querySelector('#hud-hp-txt');
+    this.dHpFill = this.hudEl.querySelector('#hud-hp-fill');
+    this.dThrFill = this.hudEl.querySelector('#hud-thr-fill');
+    this.dAmmo = this.hudEl.querySelector('#hud-ammo');
+    this.dMsl = this.hudEl.querySelector('#hud-msl');
+    this.dFlr = this.hudEl.querySelector('#hud-flr');
+    this.dKill = this.hudEl.querySelector('#hud-killfeed');
+    this.dStall = this.hudEl.querySelector('#hud-stall');
+    this.dRepair = this.hudEl.querySelector('#hud-repair');
+    this.dWarn = this.hudEl.querySelector('#hud-warn');
+    this.dSlowmo = this.hudEl.querySelector('#hud-slowmo');
+
     this.hudEl.querySelector('#btn-map')?.addEventListener('click', () => this.openMap());
     this.hudEl.querySelector('#hud-minimap')?.addEventListener('click', () => this.openMap());
     this.hudEl.querySelector('#btn-photo')?.addEventListener('click', () => this.game.togglePhotoMode(true));
@@ -217,6 +388,7 @@ export class UIController {
   }
 
   private openMap() {
+    haptics.tap();
     this.modal = 'map';
     this.game.setPhase('paused');
     this.renderPauseModal(false);
@@ -224,13 +396,13 @@ export class UIController {
 
   private buildPhotoBar() {
     this.photoEl.innerHTML = `
-      <span style="color:#e4b57a;font-weight:600;">PHOTO · WASD/QE + DRAG</span>
+      <span style="color:#f0b86b;font-weight:600;">PHOTO</span>
       <label>FOV <input type="range" id="pm-fov" min="24" max="75" value="42" /></label>
       <label>DOF <input type="checkbox" id="pm-dof" /></label>
       <label>FOCUS <input type="range" id="pm-focus" min="10" max="180" value="32" /></label>
       <label>EXP <input type="range" id="pm-exp" min="0.55" max="1.65" step="0.05" value="1.0" /></label>
-      <button class="icon-btn" id="pm-hide">HIDE HUD</button>
-      <button class="icon-btn" id="pm-exit" style="border-color:#e4b57a;color:#e4b57a;">EXIT</button>
+      <button class="icon-btn" id="pm-hide">HIDE</button>
+      <button class="icon-btn" id="pm-exit" style="border-color:#f0b86b;color:#f0b86b;">EXIT</button>
     `;
     this.photoEl.querySelector('#pm-fov')?.addEventListener('input', (e) => {
       this.game.updatePhotoModeParams({ fovDeg: parseFloat((e.target as HTMLInputElement).value) });
@@ -252,151 +424,244 @@ export class UIController {
 
   private buildTouchControls() {
     this.touchEl.innerHTML = `
-      <!-- Top-left Pause & Settings square rounded buttons -->
-      <div class="m-top-left">
-        <button class="m-icon-square" id="m-btn-pause" aria-label="Pause">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-        </button>
-        <button class="m-icon-square" id="m-btn-settings" aria-label="Settings">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 00.12-.64l-1.92-3.32a.5.5 0 00-.6-.22l-2.39.96a7.03 7.03 0 00-1.62-.94l-.36-2.54a.5.5 0 00-.49-.42h-3.84a.5.5 0 00-.49.42l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 00-.6.22L2.71 8.84a.5.5 0 00.12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 00-.12.64l1.92 3.32c.14.24.43.34.68.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.54c.05.24.25.42.49.42h3.84c.24 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.25.12.54.02.68-.22l1.92-3.32a.5.5 0 00-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1115.5 12 3.5 3.5 0 0112 15.5z"/></svg>
-        </button>
-      </div>
-
-      <!-- Top-center Commander radio portrait banner -->
-      <div class="m-radio-banner">
-        <div class="m-radio-portrait">
-          <svg width="38" height="38" viewBox="0 0 64 64">
-            <path d="M12 22 L32 10 L52 22 L46 28 L18 28 Z" fill="#1b2028" stroke="#64748b" stroke-width="1.5"/>
-            <ellipse cx="32" cy="34" rx="10" ry="12" fill="#0d1117"/>
-            <path d="M10 60 C12 46 22 44 32 44 C42 44 52 46 54 60 Z" fill="#1f2937"/>
-            <path d="M26 44 L32 56 L38 44 Z" fill="#94a3b8"/>
-          </svg>
+      <!-- Left half dynamic/fixed thumbstick touch zone -->
+      <div class="m-stick-zone" id="m-stick-zone">
+        <div class="m-dpad" id="t-stick">
+          <div class="m-dpad-ring"></div>
+          <div class="m-dpad-cross"></div>
+          <div class="m-dpad-knob" id="t-knob"></div>
         </div>
-        <div class="m-radio-msg" id="m-radio-msg">Go to the target place.</div>
       </div>
 
-      <!-- Top-right circular sweeping radar minimap -->
-      <div class="m-radar" id="m-radar" title="Open Map">
+      <!-- Top-left compact native icon buttons -->
+      <div class="m-top-left">
+        <button class="m-icon-btn" id="m-btn-pause" aria-label="Pause">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1.2"/><rect x="14" y="4" width="4" height="16" rx="1.2"/></svg>
+        </button>
+        <button class="m-icon-btn" id="m-btn-cam" aria-label="Camera">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        </button>
+      </div>
+
+      <!-- Top-center lean objective / radio pill -->
+      <div class="m-obj-pill" id="m-obj-pill">
+        <span class="m-obj-dot"></span>
+        <span id="m-obj-txt">CANYON RUN</span>
+      </div>
+      <div class="m-warn-pill" id="m-warn-pill" style="display:none;">MISSILE ALERT · FLARE</div>
+      <div class="m-kill-txt" id="m-kill-txt"></div>
+
+      <!-- Top-right circular sweeping radar minimap (tap for World Map) -->
+      <div class="m-radar" id="m-radar" title="Map">
         <div class="m-radar-grid"></div>
         <div class="m-radar-sweep"></div>
         <div id="m-radar-blips"></div>
         <div class="m-radar-jet">▲</div>
       </div>
 
-      <!-- Curved telemetry horizon arcs & green center reticle -->
-      <svg class="m-arc-svg" viewBox="0 0 1000 500" preserveAspectRatio="none">
-        <path d="M 210 90 A 320 320 0 0 0 210 410" fill="none" stroke="rgba(165,245,220,0.42)" stroke-width="1.8"/>
-        <path d="M 790 90 A 320 320 0 0 1 790 410" fill="none" stroke="rgba(165,245,220,0.42)" stroke-width="1.8"/>
-      </svg>
-      <div class="m-pill-spd" id="m-spd">540kph</div>
-      <div class="m-pill-alt" id="m-alt">120m</div>
-      <svg class="m-reticle-green" viewBox="0 0 32 32">
-        <circle cx="16" cy="16" r="10" fill="none" stroke="#4ade80" stroke-width="2.2"/>
-        <line x1="16" y1="2" x2="16" y2="8" stroke="#4ade80" stroke-width="2.2"/>
-        <line x1="16" y1="24" x2="16" y2="30" stroke="#4ade80" stroke-width="2.2"/>
-        <line x1="2" y1="16" x2="8" y2="16" stroke="#4ade80" stroke-width="2.2"/>
-        <line x1="24" y1="16" x2="30" y2="16" stroke="#4ade80" stroke-width="2.2"/>
-      </svg>
-
-      <!-- Bottom-left circular 4-way directional flight pad -->
-      <div class="m-dpad" id="t-stick">
-        <div class="m-dpad-inner"></div>
-        <span class="m-dpad-arrow up">▲</span>
-        <span class="m-dpad-arrow dn">▼</span>
-        <span class="m-dpad-arrow lt">◄</span>
-        <span class="m-dpad-arrow rt">►</span>
-        <div class="m-dpad-knob" id="t-knob"></div>
+      <!-- Clean minimal flight telemetry pills & center crosshair -->
+      <div class="m-tele-left">
+        <div class="m-tele-val" id="m-spd">540</div>
+        <div class="m-tele-unit">KPH</div>
       </div>
+      <div class="m-tele-right">
+        <div class="m-tele-val" id="m-alt">120</div>
+        <div class="m-tele-unit">ALT M</div>
+      </div>
+      <svg class="m-reticle" viewBox="0 0 36 36">
+        <circle cx="18" cy="18" r="10" fill="none" stroke="rgba(110,238,180,0.82)" stroke-width="1.6"/>
+        <circle cx="18" cy="18" r="1.8" fill="#6eeeb4"/>
+        <line x1="1" y1="18" x2="7" y2="18" stroke="rgba(110,238,180,0.75)" stroke-width="1.6"/>
+        <line x1="29" y1="18" x2="35" y2="18" stroke="rgba(110,238,180,0.75)" stroke-width="1.6"/>
+      </svg>
 
-      <!-- Bottom-center crimson Airframe Health Bar -->
+      <!-- Bottom-center sleek Airframe HP bar -->
       <div class="m-hp-wrap">
         <div class="m-hp-fill" id="m-hp-fill" style="width:100%;"></div>
         <div class="m-hp-txt" id="m-hp-txt">100%</div>
       </div>
 
-      <!-- Bottom-right-center vertical Throttle Up/Down chevron buttons -->
-      <div class="m-throttle-col">
-        <button class="m-chev-btn" id="m-thr-up" aria-label="Throttle Up">▲</button>
-        <button class="m-chev-btn" id="m-thr-dn" aria-label="Throttle Down">▼</button>
+      <!-- Vertical Metalstorm-style Throttle Drag Rail (BRK / MIL / A/B) -->
+      <div class="m-thr-rail" id="m-thr-rail" aria-label="Throttle">
+        <div class="m-thr-ab-mark"></div>
+        <div class="m-thr-fill" id="m-thr-fill" style="height:55%;"></div>
+        <div class="m-thr-knob" id="m-thr-knob" style="bottom:55%;"></div>
+        <div class="m-thr-txt" id="m-thr-txt">MIL</div>
       </div>
 
-      <!-- Flare pill & angled weapon cards (Missile top / Cannon bottom) -->
-      <button class="m-flare-pill" id="t-flr">FLR <span id="m-flr-cnt">16</span></button>
+      <!-- Ergonomic right-thumb weapon cluster (FLR / MSL / GUN) -->
       <div class="m-weapons">
-        <button class="m-wcard" id="t-msl" aria-label="Fire Missile">
-          <div class="m-wcard-fill" id="m-msl-fill" style="height:100%;"></div>
-          <span class="m-wcard-count" id="m-msl-cnt">8</span>
-          <svg class="m-wcard-icon" width="52" height="22" viewBox="0 0 64 24">
-            <path d="M6 12 L18 7 L48 7 L58 12 L48 17 L18 17 Z" fill="#cbd5e1" stroke="#0f172a" stroke-width="1.5"/>
-            <polygon points="10,7 4,2 18,7" fill="#475569"/>
-            <polygon points="10,17 4,22 18,17" fill="#475569"/>
-            <polygon points="48,7 58,12 48,17" fill="#f59e0b"/>
-          </svg>
+        <button class="m-wbtn m-flr" id="t-flr" aria-label="Flares">
+          <span class="m-wbtn-tag">FLR</span>
+          <span class="m-wbtn-num" id="m-flr-cnt">16</span>
         </button>
-        <button class="m-wcard" id="t-fire" aria-label="Fire Cannon">
-          <div class="m-wcard-fill" id="m-ammo-fill" style="height:100%;"></div>
-          <span class="m-wcard-count" id="m-ammo-cnt">600</span>
-          <svg class="m-wcard-icon" width="48" height="26" viewBox="0 0 64 32">
-            <rect x="6" y="4" width="38" height="4" rx="1" fill="#e2e8f0"/>
-            <rect x="6" y="11" width="38" height="4" rx="1" fill="#e2e8f0"/>
-            <rect x="6" y="18" width="38" height="4" rx="1" fill="#e2e8f0"/>
-            <rect x="6" y="25" width="38" height="4" rx="1" fill="#e2e8f0"/>
-            <polygon points="44,4 58,6 44,8" fill="#fbbf24"/>
-            <polygon points="44,11 58,13 44,15" fill="#fbbf24"/>
-            <polygon points="44,18 58,20 44,22" fill="#fbbf24"/>
-            <polygon points="44,25 58,27 44,29" fill="#fbbf24"/>
+        <button class="m-wbtn m-msl" id="t-msl" aria-label="Missile">
+          <div class="m-wbtn-bar" id="m-msl-fill" style="height:100%;"></div>
+          <span class="m-wbtn-tag">MSL</span>
+          <span class="m-wbtn-num" id="m-msl-cnt">8</span>
+        </button>
+        <button class="m-wbtn m-gun" id="t-fire" aria-label="Cannon">
+          <div class="m-wbtn-bar gun" id="m-ammo-fill" style="height:100%;"></div>
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L14 9H10L12 2ZM4 11H20V13H4V11ZM6 15H18V17H6V15ZM8 19H16V21H8V19Z"/>
           </svg>
+          <span class="m-wbtn-num" id="m-ammo-cnt">600</span>
         </button>
       </div>
     `;
 
-    // Wire 4-way flight pad joystick
+    // Cache mobile nodes once
+    this.mSpd = this.touchEl.querySelector('#m-spd');
+    this.mAlt = this.touchEl.querySelector('#m-alt');
+    this.mHpTxt = this.touchEl.querySelector('#m-hp-txt');
+    this.mHpFill = this.touchEl.querySelector('#m-hp-fill');
+    this.mMslBtn = this.touchEl.querySelector('#t-msl');
+    this.mMslCnt = this.touchEl.querySelector('#m-msl-cnt');
+    this.mMslFill = this.touchEl.querySelector('#m-msl-fill');
+    this.mAmmoCnt = this.touchEl.querySelector('#m-ammo-cnt');
+    this.mAmmoFill = this.touchEl.querySelector('#m-ammo-fill');
+    this.mFlrBtn = this.touchEl.querySelector('#t-flr');
+    this.mFlrCnt = this.touchEl.querySelector('#m-flr-cnt');
+    this.mThrFill = this.touchEl.querySelector('#m-thr-fill');
+    this.mThrKnob = this.touchEl.querySelector('#m-thr-knob');
+    this.mThrTxt = this.touchEl.querySelector('#m-thr-txt');
+    this.mObjPill = this.touchEl.querySelector('#m-obj-pill');
+    this.mObjTxt = this.touchEl.querySelector('#m-obj-txt');
+    this.mWarnPill = this.touchEl.querySelector('#m-warn-pill');
+    this.mKillTxt = this.touchEl.querySelector('#m-kill-txt');
+    this.mCamBtn = this.touchEl.querySelector('#m-btn-cam');
+
+    // Dynamic floating / fixed virtual stick
+    const zone = this.touchEl.querySelector('#m-stick-zone') as HTMLElement;
     const stick = this.touchEl.querySelector('#t-stick') as HTMLElement;
     const knob = this.touchEl.querySelector('#t-knob') as HTMLElement;
-    let activeId: number | null = null;
-    const updateStick = (clientX: number, clientY: number) => {
-      const rect = stick.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const maxR = rect.width * 0.42;
-      let dx = clientX - cx;
-      let dy = clientY - cy;
+    let activeStickId: number | null = null;
+    let originX = 0;
+    let originY = 0;
+    const maxR = 54;
+
+    const placeStickRest = () => {
+      stick.style.left = '';
+      stick.style.top = '';
+      stick.style.transform = '';
+      stick.classList.remove('active');
+      knob.style.transform = 'translate3d(-50%, -50%, 0)';
+    };
+
+    const moveStick = (cx: number, cy: number) => {
+      let dx = cx - originX;
+      let dy = cy - originY;
       const d = Math.hypot(dx, dy);
       if (d > maxR) { dx = (dx / d) * maxR; dy = (dy / d) * maxR; }
-      knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+      knob.style.transform = `translate3d(calc(-50% + ${dx}px), calc(-50% + ${dy}px), 0)`;
       this.game.input.setTouchStick(dx / maxR, dy / maxR);
     };
-    stick.addEventListener('pointerdown', (e) => { activeId = e.pointerId; stick.setPointerCapture(e.pointerId); updateStick(e.clientX, e.clientY); });
-    stick.addEventListener('pointermove', (e) => { if (activeId === e.pointerId) updateStick(e.clientX, e.clientY); });
-    const resetStick = () => { activeId = null; knob.style.transform = 'translate(-50%,-50%)'; this.game.input.setTouchStick(0, 0); };
-    stick.addEventListener('pointerup', resetStick);
-    stick.addEventListener('pointercancel', resetStick);
 
-    const bindHold = (id: string, fn: (on: boolean) => void) => {
-      const b = this.touchEl.querySelector(id);
-      b?.addEventListener('pointerdown', (e) => { e.preventDefault(); fn(true); });
-      b?.addEventListener('pointerup', () => fn(false));
-      b?.addEventListener('pointercancel', () => fn(false));
-      b?.addEventListener('pointerleave', () => fn(false));
+    zone.addEventListener('pointerdown', (e) => {
+      if (activeStickId !== null) return;
+      activeStickId = e.pointerId;
+      zone.setPointerCapture(e.pointerId);
+      if (this.dynamicStick) {
+        const zr = zone.getBoundingClientRect();
+        originX = e.clientX;
+        originY = e.clientY;
+        stick.style.left = `${e.clientX - zr.left}px`;
+        stick.style.top = `${e.clientY - zr.top}px`;
+        stick.style.transform = 'translate(-50%, -50%)';
+      } else {
+        const sr = stick.getBoundingClientRect();
+        originX = sr.left + sr.width / 2;
+        originY = sr.top + sr.height / 2;
+      }
+      stick.classList.add('active');
+      moveStick(e.clientX, e.clientY);
+    });
+    zone.addEventListener('pointermove', (e) => {
+      if (activeStickId === e.pointerId) moveStick(e.clientX, e.clientY);
+    });
+    const endStick = (e: PointerEvent) => {
+      if (activeStickId !== e.pointerId) return;
+      activeStickId = null;
+      this.game.input.setTouchStick(0, 0);
+      placeStickRest();
     };
+    zone.addEventListener('pointerup', endStick);
+    zone.addEventListener('pointercancel', endStick);
 
-    // Hold cannon card to fire continuously; hold throttle chevrons to accelerate/afterburner or brake
-    bindHold('#t-fire', (on) => this.game.input.setTouchFire(on));
-    bindHold('#m-thr-up', (on) => {
-      this.game.input.setTouchThrottle(on ? 1 : 0);
-      this.game.input.setTouchAfterburner(on);
+    // Smooth vertical Throttle Drag Rail (BRK → MIL → A/B with haptic detent)
+    const rail = this.touchEl.querySelector('#m-thr-rail') as HTMLElement;
+    let thrId: number | null = null;
+    const applyThr = (clientY: number) => {
+      const r = rail.getBoundingClientRect();
+      const pad = 12;
+      const t = Math.max(0, Math.min(1, 1 - (clientY - (r.top + pad)) / (r.height - pad * 2)));
+      const inAb = t >= 0.84;
+      if (inAb && !this.lastAbDetent) haptics.detent();
+      this.lastAbDetent = inAb;
+      this.game.input.setTouchThrottleTarget(t);
+      if (this.mThrFill) {
+        this.mThrFill.style.height = `${Math.round(t * 100)}%`;
+        this.mThrFill.classList.toggle('ab', inAb);
+      }
+      if (this.mThrKnob) this.mThrKnob.style.bottom = `${Math.round(t * 100)}%`;
+      if (this.mThrTxt) this.mThrTxt.textContent = inAb ? 'A/B' : t < 0.25 ? 'BRK' : `${Math.round(22 + t * 78)}%`;
+    };
+    rail.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      thrId = e.pointerId;
+      this.thrDragging = true;
+      rail.setPointerCapture(e.pointerId);
+      applyThr(e.clientY);
     });
-    bindHold('#m-thr-dn', (on) => {
-      this.game.input.setTouchThrottle(on ? -1 : 0);
+    rail.addEventListener('pointermove', (e) => {
+      if (thrId === e.pointerId) applyThr(e.clientY);
     });
+    const endThr = (e: PointerEvent) => {
+      if (thrId !== e.pointerId) return;
+      thrId = null;
+      this.thrDragging = false;
+      this.game.input.setTouchThrottleTarget(null);
+    };
+    rail.addEventListener('pointerup', endThr);
+    rail.addEventListener('pointercancel', endThr);
 
-    this.touchEl.querySelector('#t-msl')?.addEventListener('click', () => this.game.input.triggerMissile());
-    this.touchEl.querySelector('#t-flr')?.addEventListener('click', () => this.game.input.triggerFlare());
-    this.touchEl.querySelector('#m-btn-pause')?.addEventListener('click', () => this.game.togglePause());
-    this.touchEl.querySelector('#m-btn-settings')?.addEventListener('click', () => {
-      this.modal = 'settings';
-      this.game.setPhase('paused');
-      this.renderPauseModal(false);
+    // Cannon continuous hold
+    const gunBtn = this.touchEl.querySelector('#t-fire') as HTMLElement;
+    let gunId: number | null = null;
+    gunBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      gunId = e.pointerId;
+      gunBtn.setPointerCapture(e.pointerId);
+      gunBtn.classList.add('pressed');
+      haptics.fire();
+      this.game.input.setTouchFire(true);
+    });
+    const endGun = (e: PointerEvent) => {
+      if (gunId !== e.pointerId) return;
+      gunId = null;
+      gunBtn.classList.remove('pressed');
+      this.game.input.setTouchFire(false);
+    };
+    gunBtn.addEventListener('pointerup', endGun);
+    gunBtn.addEventListener('pointercancel', endGun);
+
+    this.touchEl.querySelector('#t-msl')?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      haptics.tap();
+      this.game.input.triggerMissile();
+    });
+    this.touchEl.querySelector('#t-flr')?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      haptics.tap();
+      this.game.input.triggerFlare();
+    });
+    this.touchEl.querySelector('#m-btn-pause')?.addEventListener('click', () => {
+      haptics.tap();
+      this.game.togglePause();
+    });
+    this.mCamBtn?.addEventListener('click', () => {
+      haptics.toggle();
+      this.game.cycleCamera();
     });
     this.touchEl.querySelector('#m-radar')?.addEventListener('click', () => this.openMap());
   }
@@ -404,15 +669,28 @@ export class UIController {
   public setLoadingText(text: string) {
     const el = this.loadingEl.querySelector('#loading-msg');
     if (el) el.textContent = text;
+    if (text.includes('atmosphere')) this.loadingPct = 32;
+    else if (text.includes('Havok')) this.loadingPct = 58;
+    else if (text.includes('fighter')) this.loadingPct = 78;
+    else if (text.includes('Calibrating')) this.loadingPct = 88;
+    else if (text.includes('Finalizing')) this.loadingPct = 96;
+    else this.loadingPct = Math.min(92, this.loadingPct + 12);
+    if (this.loadingFillEl) this.loadingFillEl.style.width = `${this.loadingPct}%`;
   }
 
   public setPhase(phase: HudSnapshot['phase']) {
+    if (phase !== 'loading' && this.loadingFillEl) this.loadingFillEl.style.width = '100%';
     this.loadingEl.style.display = phase === 'loading' ? 'flex' : 'none';
+    if (phase === 'title') {
+      const ch = this.game.storySave.currentChapter || 1;
+      if (ch !== this.lastTitleChapter) this.buildTitle();
+    }
     this.titleEl.style.display = phase === 'title' ? 'flex' : 'none';
     this.hudEl.style.display = phase === 'playing' ? 'block' : 'none';
     this.markersEl.style.display = phase === 'playing' ? 'block' : 'none';
     this.touchEl.classList.toggle('active', phase === 'playing' && this.mobileMode);
     this.endEl.style.display = phase === 'victory' || phase === 'defeat' ? 'flex' : 'none';
+    if (phase !== 'playing') this.lastEndKey = '';
 
     if (phase === 'paused') {
       this.modal = 'none';
@@ -422,19 +700,23 @@ export class UIController {
     }
 
     if (phase === 'victory' || phase === 'defeat') {
-      const reason = this.game.defeatReason || 'AIRCRAFT LOST';
-      this.endEl.innerHTML = `
-        <div class="panel-card" style="text-align:center;">
-          <div class="title-eyebrow">${phase === 'victory' ? 'AIRSPACE SECURED' : reason}</div>
-          <div class="panel-title">${phase === 'victory' ? 'MISSION COMPLETE' : 'AIRCRAFT DESTROYED'}</div>
-          <div class="btn-row" style="justify-content:center;">
-            <button class="btn btn-primary" id="btn-retry">${phase === 'victory' ? 'Fly Again' : 'Retry Chapter'}</button>
-            <button class="btn" id="btn-menu">Main Menu</button>
+      const key = `${phase}:${this.game.defeatReason}`;
+      if (key !== this.lastEndKey) {
+        this.lastEndKey = key;
+        const reason = this.game.defeatReason || 'AIRCRAFT LOST';
+        this.endEl.innerHTML = `
+          <div class="sheet-card" style="text-align:center;">
+            <div class="sheet-kicker" style="color:${phase === 'victory' ? '#6ee7b7' : '#f87171'};">${phase === 'victory' ? 'AIRSPACE SECURED' : reason}</div>
+            <div class="sheet-title">${phase === 'victory' ? 'SORTIE COMPLETE' : 'AIRCRAFT LOST'}</div>
+            <div class="sheet-actions" style="flex-direction:row;justify-content:center;">
+              <button class="t-play-btn compact" id="btn-retry">${phase === 'victory' ? 'FLY AGAIN' : 'RETRY'}</button>
+              <button class="sheet-btn" id="btn-menu">HANGAR</button>
+            </div>
           </div>
-        </div>
-      `;
-      this.endEl.querySelector('#btn-retry')?.addEventListener('click', () => this.game.startMission());
-      this.endEl.querySelector('#btn-menu')?.addEventListener('click', () => this.game.setPhase('title'));
+        `;
+        this.endEl.querySelector('#btn-retry')?.addEventListener('click', () => { haptics.tap(); this.game.startMission(); });
+        this.endEl.querySelector('#btn-menu')?.addEventListener('click', () => { haptics.tap(); this.game.setPhase('title'); });
+      }
     }
   }
 
@@ -442,38 +724,52 @@ export class UIController {
     this.pauseEl.style.display = 'flex';
     const s = this.game.settings;
 
+    const closeModal = () => {
+      haptics.tap();
+      if (fromTitle) {
+        this.modal = 'none';
+        this.pauseEl.style.display = 'none';
+      } else {
+        this.modal = 'none';
+        this.renderPauseModal(false);
+      }
+    };
+
     if (this.modal === 'chapters') {
       const save = this.game.storySave;
       const cards = STORY_CHAPTERS.map((ch) => {
         const unlocked = ch.id <= save.unlockedChapter;
         const done = save.completedChapters.includes(ch.id);
         return `
-          <div class="zone-card" style="border-color:${done ? '#6ee7b7' : unlocked ? '#e4b57a' : 'rgba(255,255,255,0.14)'}">
-            <div style="color:${done ? '#6ee7b7' : '#e4b57a'};font-weight:600;letter-spacing:0.1em;">CH.${ch.id} · ${ch.title.toUpperCase()}</div>
-            <div style="font-size:12px;opacity:0.8;">${ch.objectiveText}</div>
-            <button class="btn ${unlocked ? 'btn-primary' : ''}" data-ch="${ch.id}">${done ? 'Replay' : unlocked ? 'Play Chapter' : 'Preview'}</button>
-          </div>
+          <button class="ch-card ${done ? 'done' : unlocked ? 'open' : ''}" data-ch="${ch.id}">
+            <div class="ch-card-top">
+              <span class="ch-num">CH.${ch.id}</span>
+              <span class="ch-status">${done ? 'CLEARED' : unlocked ? 'ACTIVE' : 'PLAY'}</span>
+            </div>
+            <div class="ch-name">${ch.title}</div>
+            <div class="ch-obj">${ch.objectiveText}</div>
+          </button>
         `;
       }).join('');
       this.pauseEl.innerHTML = `
-        <div class="panel-card" style="width:min(720px,94vw);">
-          <div class="panel-title">Chapter Select</div>
-          <div class="map-grid">${cards}</div>
-          <div class="btn-row"><button class="btn" id="btn-back">Back</button></div>
+        <div class="sheet-card wide">
+          <div class="sheet-header">
+            <div class="sheet-title">Chapters</div>
+            <button class="sheet-close" id="btn-back" aria-label="Close">✕</button>
+          </div>
+          <div class="ch-grid">${cards}</div>
         </div>
       `;
       this.pauseEl.querySelectorAll('[data-ch]').forEach((b) => {
         b.addEventListener('click', () => {
+          haptics.tap();
           const id = parseInt(b.getAttribute('data-ch') || '1', 10);
           this.modal = 'none';
           this.pauseEl.style.display = 'none';
           this.game.startChapter(id, true);
         });
       });
-      this.pauseEl.querySelector('#btn-back')?.addEventListener('click', () => {
-        if (fromTitle) this.pauseEl.style.display = 'none';
-        else { this.modal = 'none'; this.renderPauseModal(false); }
-      });
+      this.pauseEl.querySelector('#btn-back')?.addEventListener('click', closeModal);
       return;
     }
 
@@ -482,25 +778,30 @@ export class UIController {
       const cards = WORLD_ZONES.map((z) => {
         const found = disc.includes(z.id);
         return `
-          <div class="zone-card" style="border-color:${found ? z.accent : 'rgba(255,255,255,0.12)'}">
-            <div style="color:${z.accent};font-weight:600;letter-spacing:0.1em;">${z.shortName}</div>
-            <div style="font-size:12px;opacity:0.78;">${z.landmarkName}</div>
-            <button class="btn ${found ? 'btn-primary' : ''}" data-travel="${z.id}">${found ? 'Fast Travel' : 'Chart / Travel'}</button>
-          </div>
+          <button class="ch-card ${found ? 'open' : ''}" data-travel="${z.id}" style="--accent:${z.accent};">
+            <div class="ch-card-top">
+              <span class="ch-num" style="color:${z.accent};">${z.shortName}</span>
+              <span class="ch-status">${found ? 'DEPLOY' : 'CHART'}</span>
+            </div>
+            <div class="ch-name">${z.landmarkName}</div>
+          </button>
         `;
       }).join('');
       this.pauseEl.innerHTML = `
-        <div class="panel-card" style="width:min(700px,94vw);">
-          <div class="panel-title">Solara Airspace Map</div>
-          <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#e4b57a;">
-            DISCOVERED ${disc.length}/${WORLD_ZONES.length} ZONES · CACHES ${this.game.worldProgress.collectedPois.length}/3
+        <div class="sheet-card wide">
+          <div class="sheet-header">
+            <div>
+              <div class="sheet-kicker">DISCOVERED ${disc.length}/${WORLD_ZONES.length} · CACHES ${this.game.worldProgress.collectedPois.length}/3</div>
+              <div class="sheet-title">Solara Airspace</div>
+            </div>
+            <button class="sheet-close" id="btn-back" aria-label="Close">✕</button>
           </div>
-          <div class="map-grid">${cards}</div>
-          <div class="btn-row"><button class="btn" id="btn-back">Resume</button></div>
+          <div class="ch-grid">${cards}</div>
         </div>
       `;
       this.pauseEl.querySelectorAll('[data-travel]').forEach((b) => {
         b.addEventListener('click', () => {
+          haptics.tap();
           const id = b.getAttribute('data-travel') as ZoneId;
           this.modal = 'none';
           this.pauseEl.style.display = 'none';
@@ -508,6 +809,7 @@ export class UIController {
         });
       });
       this.pauseEl.querySelector('#btn-back')?.addEventListener('click', () => {
+        haptics.tap();
         this.modal = 'none';
         this.game.togglePause();
       });
@@ -516,75 +818,96 @@ export class UIController {
 
     if (this.modal === 'credits') {
       const items = CREDITS_LIST.map(
-        (c) => `
-          <div class="credit-item">
-            <b>${c.name}</b> by ${c.author} — ${c.license}<br/>
-            <a href="${c.sketchfabUrl}" target="_blank" rel="noreferrer">${c.sketchfabUrl}</a>
-          </div>`
+        (c) => `<div class="credit-item"><b>${c.name}</b> · ${c.author} <span>(${c.license})</span></div>`
       ).join('');
       this.pauseEl.innerHTML = `
-        <div class="panel-card">
-          <div class="panel-title">Credits</div>
-          <div style="color:#e4b57a;font-size:15px;margin-bottom:10px;">3D models provided by Sketchfab</div>
-          ${items}
-          <div class="credit-item">
-            <b>${HDRI_ASSET.name} HDRI</b> by ${HDRI_ASSET.author} — ${HDRI_ASSET.license}<br/>
-            <a href="${HDRI_ASSET.url}" target="_blank" rel="noreferrer">${HDRI_ASSET.url}</a>
+        <div class="sheet-card">
+          <div class="sheet-header">
+            <div>
+              <div class="sheet-kicker">3D MODELS PROVIDED BY SKETCHFAB</div>
+              <div class="sheet-title">Credits</div>
+            </div>
+            <button class="sheet-close" id="btn-back" aria-label="Close">✕</button>
           </div>
-          <div class="btn-row"><button class="btn btn-primary" id="btn-back">Back</button></div>
+          <div class="credit-scroll">
+            ${items}
+            <div class="credit-item"><b>${HDRI_ASSET.name} HDRI</b> · ${HDRI_ASSET.author} <span>(${HDRI_ASSET.license})</span></div>
+          </div>
         </div>
       `;
-      this.pauseEl.querySelector('#btn-back')?.addEventListener('click', () => {
-        if (fromTitle) {
-          this.pauseEl.style.display = 'none';
-        } else {
-          this.modal = 'none';
-          this.renderPauseModal(false);
-        }
-      });
+      this.pauseEl.querySelector('#btn-back')?.addEventListener('click', closeModal);
       return;
     }
 
     if (this.modal === 'settings') {
       const presets: QualityPresetId[] = ['Low', 'Medium', 'High', 'Ultra'];
       this.pauseEl.innerHTML = `
-        <div class="panel-card">
-          <div class="panel-title">Settings</div>
-          <div class="setting-row">
-            <span>Quality Preset</span>
-            <div class="preset-pills">
-              ${presets.map((p) => `<button class="preset-pill ${s.quality === p ? 'active' : ''}" data-preset="${p}">${p}</button>`).join('')}
+        <div class="sheet-card wide">
+          <div class="sheet-header">
+            <div class="sheet-title">Settings</div>
+            <button class="sheet-close" id="btn-back" aria-label="Done">✓</button>
+          </div>
+          <div class="set-grid">
+            <div class="set-row">
+              <span>Graphics</span>
+              <div class="seg-group">
+                ${presets.map((p) => `<button class="seg-btn ${s.quality === p ? 'active' : ''}" data-preset="${p}">${p === 'Medium' ? 'Med' : p}</button>`).join('')}
+              </div>
+            </div>
+            <div class="set-row">
+              <span>Stick</span>
+              <div class="seg-group">
+                <button class="seg-btn ${this.dynamicStick ? 'active' : ''}" id="stk-dyn">Dynamic</button>
+                <button class="seg-btn ${!this.dynamicStick ? 'active' : ''}" id="stk-fix">Fixed</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <span>Sensitivity</span>
+              <input class="app-slider" type="range" id="rng-sens" min="0.4" max="1.4" step="0.05" value="${s.sensitivity}" />
+            </div>
+            <div class="set-row">
+              <span>Master</span>
+              <input class="app-slider" type="range" id="rng-master" min="0" max="1" step="0.05" value="${s.masterVolume}" />
+            </div>
+            <div class="set-row">
+              <span>Music</span>
+              <input class="app-slider" type="range" id="rng-music" min="0" max="1" step="0.05" value="${s.musicVolume}" />
+            </div>
+            <div class="set-row">
+              <span>Invert Pitch</span>
+              <button class="sw-btn ${s.invertPitch ? 'on' : ''}" id="sw-inv"><span></span></button>
+            </div>
+            <div class="set-row">
+              <span>Haptics</span>
+              <button class="sw-btn ${this.hapticsOn ? 'on' : ''}" id="sw-hap"><span></span></button>
+            </div>
+            <div class="set-row">
+              <span>Touch HUD</span>
+              <button class="sw-btn ${this.mobileMode ? 'on' : ''}" id="sw-mob"><span></span></button>
             </div>
           </div>
-          <div class="setting-row">
-            <span>Master Volume</span>
-            <input type="range" id="rng-master" min="0" max="1" step="0.05" value="${s.masterVolume}" />
-          </div>
-          <div class="setting-row">
-            <span>Music Volume</span>
-            <input type="range" id="rng-music" min="0" max="1" step="0.05" value="${s.musicVolume}" />
-          </div>
-          <div class="setting-row">
-            <span>Invert Pitch</span>
-            <input type="checkbox" id="chk-inv" ${s.invertPitch ? 'checked' : ''} />
-          </div>
-          <div class="setting-row">
-            <span>Control Sensitivity</span>
-            <input type="range" id="rng-sens" min="0.5" max="1.6" step="0.1" value="${s.sensitivity}" />
-          </div>
-          <div class="setting-row">
-            <span>Touch Pad HUD</span>
-            <input type="checkbox" id="chk-mobile" ${this.mobileMode ? 'checked' : ''} />
-          </div>
-          <div class="btn-row"><button class="btn btn-primary" id="btn-back">Done</button></div>
         </div>
       `;
       this.pauseEl.querySelectorAll('[data-preset]').forEach((b) => {
         b.addEventListener('click', () => {
+          haptics.toggle();
           const p = b.getAttribute('data-preset') as QualityPresetId;
           this.game.setQuality(p);
+          this.buildTitle();
           this.renderPauseModal(fromTitle);
         });
+      });
+      this.pauseEl.querySelector('#stk-dyn')?.addEventListener('click', () => {
+        haptics.toggle();
+        this.dynamicStick = true;
+        try { localStorage.setItem(CONTROL_STYLE_KEY, 'dynamic'); } catch { /* noop */ }
+        this.renderPauseModal(fromTitle);
+      });
+      this.pauseEl.querySelector('#stk-fix')?.addEventListener('click', () => {
+        haptics.toggle();
+        this.dynamicStick = false;
+        try { localStorage.setItem(CONTROL_STYLE_KEY, 'fixed'); } catch { /* noop */ }
+        this.renderPauseModal(fromTitle);
       });
       this.pauseEl.querySelector('#rng-master')?.addEventListener('input', (e) => {
         this.game.updateSettings({ masterVolume: parseFloat((e.target as HTMLInputElement).value) });
@@ -592,43 +915,61 @@ export class UIController {
       this.pauseEl.querySelector('#rng-music')?.addEventListener('input', (e) => {
         this.game.updateSettings({ musicVolume: parseFloat((e.target as HTMLInputElement).value) });
       });
-      this.pauseEl.querySelector('#chk-inv')?.addEventListener('change', (e) => {
-        this.game.updateSettings({ invertPitch: (e.target as HTMLInputElement).checked });
-      });
       this.pauseEl.querySelector('#rng-sens')?.addEventListener('input', (e) => {
         this.game.updateSettings({ sensitivity: parseFloat((e.target as HTMLInputElement).value) });
       });
-      this.pauseEl.querySelector('#chk-mobile')?.addEventListener('change', (e) => {
-        this.mobileMode = (e.target as HTMLInputElement).checked;
+      this.pauseEl.querySelector('#sw-inv')?.addEventListener('click', () => {
+        haptics.toggle();
+        this.game.updateSettings({ invertPitch: !s.invertPitch });
+        this.renderPauseModal(fromTitle);
+      });
+      this.pauseEl.querySelector('#sw-hap')?.addEventListener('click', () => {
+        this.hapticsOn = !this.hapticsOn;
+        setHapticsEnabled(this.hapticsOn);
+        haptics.toggle();
+        try { localStorage.setItem(HAPTICS_KEY, this.hapticsOn ? '1' : '0'); } catch { /* noop */ }
+        this.renderPauseModal(fromTitle);
+      });
+      this.pauseEl.querySelector('#sw-mob')?.addEventListener('click', () => {
+        haptics.toggle();
+        this.mobileMode = !this.mobileMode;
         document.body.classList.toggle('mobile-hud', this.mobileMode);
         this.touchEl.classList.toggle('active', this.game.phase === 'playing' && this.mobileMode);
+        this.renderPauseModal(fromTitle);
       });
-      this.pauseEl.querySelector('#btn-back')?.addEventListener('click', () => {
-        if (fromTitle) this.pauseEl.style.display = 'none';
-        else { this.modal = 'none'; this.renderPauseModal(false); }
-      });
+      this.pauseEl.querySelector('#btn-back')?.addEventListener('click', closeModal);
       return;
     }
 
+    // Native compact Pause deck
     this.pauseEl.innerHTML = `
-      <div class="panel-card" style="text-align:center;">
-        <div class="panel-title">Paused</div>
-        <div class="btn-row" style="justify-content:center;flex-direction:column;">
-          <button class="btn btn-primary" id="btn-resume">Resume</button>
-          <button class="btn" id="btn-open-ch">Chapter Select</button>
-          <button class="btn" id="btn-open-map">World Map / Fast Travel</button>
-          <button class="btn" id="btn-settings">Settings</button>
-          <button class="btn" id="btn-credits">Credits</button>
-          <button class="btn" id="btn-restart">Restart Chapter</button>
+      <div class="sheet-card">
+        <div class="sheet-header">
+          <div>
+            <div class="sheet-kicker">CH.${this.game.currentChapter.id} · ${this.game.currentChapter.title.toUpperCase()}</div>
+            <div class="sheet-title">Paused</div>
+          </div>
+          <button class="sheet-close" id="btn-resume-x" aria-label="Resume">✕</button>
+        </div>
+        <div class="pause-grid">
+          <button class="t-play-btn compact span-2" id="btn-resume">RESUME</button>
+          <button class="sheet-btn" id="btn-open-ch">Chapters</button>
+          <button class="sheet-btn" id="btn-open-map">Map</button>
+          <button class="sheet-btn" id="btn-settings">Settings</button>
+          <button class="sheet-btn" id="btn-credits">Credits</button>
+          <button class="sheet-btn" id="btn-restart">Restart</button>
+          <button class="sheet-btn" id="btn-home">Hangar</button>
         </div>
       </div>
     `;
-    this.pauseEl.querySelector('#btn-resume')?.addEventListener('click', () => this.game.togglePause());
-    this.pauseEl.querySelector('#btn-open-ch')?.addEventListener('click', () => { this.modal = 'chapters'; this.renderPauseModal(false); });
-    this.pauseEl.querySelector('#btn-open-map')?.addEventListener('click', () => { this.modal = 'map'; this.renderPauseModal(false); });
-    this.pauseEl.querySelector('#btn-settings')?.addEventListener('click', () => { this.modal = 'settings'; this.renderPauseModal(false); });
-    this.pauseEl.querySelector('#btn-credits')?.addEventListener('click', () => { this.modal = 'credits'; this.renderPauseModal(false); });
-    this.pauseEl.querySelector('#btn-restart')?.addEventListener('click', () => this.game.startMission());
+    this.pauseEl.querySelector('#btn-resume')?.addEventListener('click', () => { haptics.tap(); this.game.togglePause(); });
+    this.pauseEl.querySelector('#btn-resume-x')?.addEventListener('click', () => { haptics.tap(); this.game.togglePause(); });
+    this.pauseEl.querySelector('#btn-open-ch')?.addEventListener('click', () => { haptics.tap(); this.modal = 'chapters'; this.renderPauseModal(false); });
+    this.pauseEl.querySelector('#btn-open-map')?.addEventListener('click', () => { haptics.tap(); this.modal = 'map'; this.renderPauseModal(false); });
+    this.pauseEl.querySelector('#btn-settings')?.addEventListener('click', () => { haptics.tap(); this.modal = 'settings'; this.renderPauseModal(false); });
+    this.pauseEl.querySelector('#btn-credits')?.addEventListener('click', () => { haptics.tap(); this.modal = 'credits'; this.renderPauseModal(false); });
+    this.pauseEl.querySelector('#btn-restart')?.addEventListener('click', () => { haptics.tap(); this.game.startMission(); });
+    this.pauseEl.querySelector('#btn-home')?.addEventListener('click', () => { haptics.tap(); this.pauseEl.style.display = 'none'; this.game.setPhase('title'); });
   }
 
   public updateHud(h: HudSnapshot) {
@@ -638,141 +979,178 @@ export class UIController {
       return;
     }
 
-    // Cutscene letterboxing, radio subtitles, and rolling ending credits
+    if (h.locked && !this.lastLocked) haptics.lock();
+    this.lastLocked = h.locked;
+
+    // Cutscene letterboxing & rolling ending credits
     this.letterTopEl.classList.toggle('active', h.cutsceneActive);
     this.letterBotEl.classList.toggle('active', h.cutsceneActive);
     this.creditsRollEl.classList.toggle('active', h.endingCredits);
 
-    if (h.subtitleText) {
-      this.subtitleEl.classList.add('active');
-      this.subtitleEl.innerHTML = `
-        <div class="subtitle-speaker">${h.subtitleSpeaker}</div>
-        <div class="subtitle-text">${h.subtitleText}</div>
-        ${h.cutsceneActive && !h.endingCredits ? '<button class="skip-pill" id="btn-skip-cut">SKIP [SPACE]</button>' : ''}
-      `;
-      this.subtitleEl.querySelector('#btn-skip-cut')?.addEventListener('click', () => this.game.skipCutscene());
-    } else {
-      this.subtitleEl.classList.remove('active');
+    // Dirty-checked subtitle bar (NO innerHTML rebuild every frame!)
+    const subKey = `${h.subtitleSpeaker}|${h.subtitleText}|${h.cutsceneActive}|${h.endingCredits}`;
+    if (subKey !== this.lastSubtitleKey) {
+      this.lastSubtitleKey = subKey;
+      if (h.subtitleText) {
+        this.subtitleEl.classList.add('active');
+        this.subtitleEl.innerHTML = `
+          <div class="subtitle-speaker">${h.subtitleSpeaker}</div>
+          <div class="subtitle-text">${h.subtitleText}</div>
+          ${h.cutsceneActive && !h.endingCredits ? '<button class="skip-pill" id="btn-skip-cut">SKIP</button>' : ''}
+        `;
+        this.subtitleEl.querySelector('#btn-skip-cut')?.addEventListener('click', () => {
+          haptics.tap();
+          this.game.skipCutscene();
+        });
+      } else {
+        this.subtitleEl.classList.remove('active');
+      }
     }
 
-    // Photo mode / cutscene HUD visibility
     const hidePlayHud = h.photoMode || h.cutsceneActive;
     this.photoEl.style.display = h.photoMode ? 'flex' : 'none';
     this.hudEl.style.display = hidePlayHud ? 'none' : 'block';
     this.markersEl.style.display = hidePlayHud ? 'none' : 'block';
     this.touchEl.classList.toggle('active', !hidePlayHud && this.mobileMode);
 
-    // Sync mobile touch HUD values (matching uploaded layout: kph, m, crimson HP bar, weapon fill bars, sweeping radar)
-    if (this.mobileMode) {
-      const mSet = (id: string, txt: string) => { const e = this.touchEl.querySelector(id); if (e) e.textContent = txt; };
-      mSet('#m-spd', `${Math.round(h.speedMs * 3.6)}kph`);
-      mSet('#m-alt', `${h.altitudeM}m`);
-      mSet('#m-hp-txt', `${h.hp}%`);
-      mSet('#m-msl-cnt', String(h.missiles));
-      mSet('#m-ammo-cnt', String(h.ammo));
-      mSet('#m-flr-cnt', String(h.flares));
-      mSet('#m-radio-msg', h.subtitleText || h.chapterObjective || 'Go to the target place.');
-      const mHp = this.touchEl.querySelector('#m-hp-fill') as HTMLElement | null;
-      if (mHp) mHp.style.width = `${(h.hp / h.maxHp) * 100}%`;
-      const mMsl = this.touchEl.querySelector('#m-msl-fill') as HTMLElement | null;
-      if (mMsl) mMsl.style.height = `${(h.missiles / h.maxMissiles) * 100}%`;
-      const mAmmo = this.touchEl.querySelector('#m-ammo-fill') as HTMLElement | null;
-      if (mAmmo) mAmmo.style.height = `${(h.ammo / h.maxAmmo) * 100}%`;
-      const blips = this.touchEl.querySelector('#m-radar-blips');
-      if (blips) {
-        const toR = (v: number) => Math.max(8, Math.min(92, ((v + 4200) / 8400) * 100));
-        blips.innerHTML = WORLD_ZONES.map((z) => {
-          const rx = toR(z.landmarkPos.x);
-          const ry = 100 - toR(z.landmarkPos.z);
-          return `<div class="m-radar-blip" style="left:${rx.toFixed(1)}%;top:${ry.toFixed(1)}%;background:${z.accent};"></div>`;
-        }).join('');
+    if (this.mobileMode && !hidePlayHud) {
+      if (this.mSpd) this.mSpd.textContent = String(Math.round(h.speedMs * 3.6));
+      if (this.mAlt) this.mAlt.textContent = String(h.altitudeM);
+      if (this.mHpTxt) this.mHpTxt.textContent = `${h.hp}%`;
+      if (this.mHpFill) {
+        this.mHpFill.style.transform = `scaleX(${Math.max(0, Math.min(1, h.hp / h.maxHp)).toFixed(3)})`;
+        this.mHpFill.classList.toggle('low', h.hp < 35);
+      }
+      if (this.mMslCnt) this.mMslCnt.textContent = String(h.missiles);
+      if (this.mMslFill) this.mMslFill.style.transform = `scaleY(${(h.missiles / h.maxMissiles).toFixed(3)})`;
+      if (this.mMslBtn) this.mMslBtn.classList.toggle('locked', h.locked);
+      if (this.mAmmoCnt) this.mAmmoCnt.textContent = String(h.ammo);
+      if (this.mAmmoFill) this.mAmmoFill.style.transform = `scaleY(${(h.ammo / h.maxAmmo).toFixed(3)})`;
+      if (this.mFlrCnt) this.mFlrCnt.textContent = String(h.flares);
+      if (this.mFlrBtn) this.mFlrBtn.classList.toggle('alert', h.missileWarning);
+      if (this.mObjTxt) this.mObjTxt.textContent = h.subtitleText || h.missionStage || h.chapterObjective;
+      if (this.mObjPill) this.mObjPill.classList.toggle('calm', h.hudCalm && !h.subtitleText);
+      if (this.mWarnPill) this.mWarnPill.style.display = h.missileWarning ? 'block' : 'none';
+      if (this.mKillTxt) this.mKillTxt.textContent = h.killFeed;
+
+      // Keep throttle slider visually synced when not actively dragging
+      if (!this.thrDragging) {
+        const pct = Math.round(Math.max(0, Math.min(1, (h.throttle - 0.1) / 1.22)) * 100);
+        if (this.mThrFill) {
+          this.mThrFill.style.height = `${pct}%`;
+          this.mThrFill.classList.toggle('ab', h.afterburner);
+        }
+        if (this.mThrKnob) this.mThrKnob.style.bottom = `${pct}%`;
+        if (this.mThrTxt) this.mThrTxt.textContent = h.afterburner ? 'A/B' : `${Math.round(h.throttle * 100)}%`;
+      }
+
+      // Initialize radar blips ONCE (zero innerHTML churn!)
+      if (!this.mRadarBlipsInit) {
+        const blips = this.touchEl.querySelector('#m-radar-blips');
+        if (blips) {
+          const toR = (v: number) => Math.max(10, Math.min(90, ((v + 4200) / 8400) * 100));
+          blips.innerHTML = WORLD_ZONES.map((z) => {
+            const rx = toR(z.landmarkPos.x);
+            const ry = 100 - toR(z.landmarkPos.z);
+            return `<div class="m-radar-blip" style="left:${rx.toFixed(1)}%;top:${ry.toFixed(1)}%;background:${z.accent};"></div>`;
+          }).join('');
+          this.mRadarBlipsInit = true;
+        }
       }
     }
-    if (h.photoMode && h.photoHideHud) {
-      this.photoEl.style.opacity = '0.28';
-    } else {
-      this.photoEl.style.opacity = '1';
-    }
 
-    // Minimal HUD fades softly when cruising calmly
+    this.photoEl.style.opacity = h.photoMode && h.photoHideHud ? '0.28' : '1';
     this.hudEl.classList.toggle('calm', h.hudCalm);
     this.gVigEl.style.opacity = String(h.gVignette.toFixed(2));
-    this.hudEl.querySelector('#hud-slowmo')?.classList.toggle('active', h.nearMissActive);
+    this.dSlowmo?.classList.toggle('active', h.nearMissActive);
 
-    const set = (id: string, txt: string) => {
-      const e = this.hudEl.querySelector(id);
-      if (e) e.textContent = txt;
-    };
-    set('#hud-mission', `CH.${h.chapterId} ${h.chapterTitle.toUpperCase()} · ${h.missionStage}`);
-    set('#hud-hdg', `HDG ${String(h.headingDeg).padStart(3, '0')}`);
+    // Desktop HUD updates (zero querySelector calls)
+    if (!this.mobileMode && !hidePlayHud) {
+      if (this.dMission) this.dMission.textContent = `CH.${h.chapterId} ${h.chapterTitle.toUpperCase()} · ${h.missionStage}`;
+      if (this.dHdg) this.dHdg.textContent = `HDG ${String(h.headingDeg).padStart(3, '0')}`;
+      if (this.dCam) this.dCam.textContent = `CAM: ${h.cameraMode.toUpperCase()}`;
+      if (this.dSpd) this.dSpd.textContent = String(h.speedKnots);
+      if (this.dAb) this.dAb.textContent = h.afterburner ? 'A/B MAX' : `${Math.round(h.throttle * 100)}%`;
+      if (this.dAlt) this.dAlt.textContent = String(h.altitudeM);
+      if (this.dG) this.dG.textContent = `${h.gForce.toFixed(1)} G`;
+      if (this.dHpTxt) this.dHpTxt.textContent = `${h.hp}%`;
+      if (this.dAmmo) this.dAmmo.textContent = String(h.ammo);
+      if (this.dMsl) this.dMsl.textContent = String(h.missiles);
+      if (this.dFlr) this.dFlr.textContent = String(h.flares);
+      if (this.dKill) this.dKill.textContent = h.killFeed;
+      if (this.dThrFill) this.dThrFill.style.height = `${Math.min(100, (h.throttle / 1.32) * 100)}%`;
+      if (this.dHpFill) {
+        this.dHpFill.style.width = `${(h.hp / h.maxHp) * 100}%`;
+        this.dHpFill.classList.toggle('low', h.hp < 35);
+      }
+      if (this.dStall) this.dStall.style.display = h.stalling ? 'block' : 'none';
+      if (this.dRepair) this.dRepair.style.display = h.repairing ? 'inline' : 'none';
+      if (this.dWarn) this.dWarn.style.display = h.missileWarning ? 'block' : 'none';
 
-    // Update corner minimap dots (5 zones + player position)
-    const mm = this.hudEl.querySelector('#hud-minimap') as HTMLElement | null;
-    if (mm) {
-      const toPct = (v: number) => Math.max(4, Math.min(96, ((v + 4200) / 8400) * 100));
-      const zoneDots = WORLD_ZONES.map((z) => {
-        const px = toPct(z.landmarkPos.x);
-        const py = 100 - toPct(z.landmarkPos.z);
-        return `<div class="minimap-dot" style="left:${px.toFixed(1)}%;top:${py.toFixed(1)}%;background:${z.accent};opacity:${h.discoveredZones.includes(z.id) ? 0.95 : 0.4};"></div>`;
-      }).join('');
-      const plX = toPct(h.playerX);
-      const plY = 100 - toPct(h.playerZ);
-      mm.innerHTML = `${zoneDots}<div class="minimap-player" style="left:${plX.toFixed(1)}%;top:${plY.toFixed(1)}%;"></div>`;
+      // Init desktop minimap dots once
+      const mm = this.hudEl.querySelector('#hud-minimap') as HTMLElement | null;
+      if (mm) {
+        const toPct = (v: number) => Math.max(4, Math.min(96, ((v + 4200) / 8400) * 100));
+        if (!this.dMinimapInit) {
+          mm.innerHTML = WORLD_ZONES.map((z) => {
+            const px = toPct(z.landmarkPos.x);
+            const py = 100 - toPct(z.landmarkPos.z);
+            return `<div class="minimap-dot" style="left:${px.toFixed(1)}%;top:${py.toFixed(1)}%;background:${z.accent};"></div>`;
+          }).join('') + `<div class="minimap-player" id="mm-player"></div>`;
+          this.dMinimapPlayer = mm.querySelector('#mm-player');
+          this.dMinimapInit = true;
+        }
+        if (this.dMinimapPlayer) {
+          this.dMinimapPlayer.style.left = `${toPct(h.playerX).toFixed(1)}%`;
+          this.dMinimapPlayer.style.top = `${(100 - toPct(h.playerZ)).toFixed(1)}%`;
+        }
+      }
     }
-    set('#btn-cam', `CAM: ${h.cameraMode.toUpperCase()}`);
-    set('#hud-spd', String(h.speedKnots));
-    set('#hud-ab', h.afterburner ? 'A/B MAX' : `${Math.round(h.throttle * 100)}%`);
-    set('#hud-alt', String(h.altitudeM));
-    set('#hud-g', `${h.gForce.toFixed(1)} G`);
-    set('#hud-hp-txt', `${h.hp}%`);
-    set('#hud-ammo', String(h.ammo));
-    set('#hud-msl', String(h.missiles));
-    set('#hud-flr', String(h.flares));
-    set('#hud-killfeed', h.killFeed);
 
-    const thr = this.hudEl.querySelector('#hud-thr-fill') as HTMLElement | null;
-    if (thr) thr.style.height = `${Math.min(100, (h.throttle / 1.32) * 100)}%`;
-
-    const hpFill = this.hudEl.querySelector('#hud-hp-fill') as HTMLElement | null;
-    if (hpFill) {
-      hpFill.style.width = `${(h.hp / h.maxHp) * 100}%`;
-      hpFill.classList.toggle('low', h.hp < 35);
-    }
-
-    const stall = this.hudEl.querySelector('#hud-stall') as HTMLElement | null;
-    if (stall) stall.style.display = h.stalling ? 'block' : 'none';
-    const rep = this.hudEl.querySelector('#hud-repair') as HTMLElement | null;
-    if (rep) rep.style.display = h.repairing ? 'inline' : 'none';
-    const warn = this.hudEl.querySelector('#hud-warn') as HTMLElement | null;
-    if (warn) warn.style.display = h.missileWarning ? 'block' : 'none';
-
-    // Render world-projected target & waypoint markers
-    this.markersEl.innerHTML = h.markers
-      .filter((m) => m.inFront)
-      .map((m) => {
-        const cls = `marker ${m.type} ${m.isLocked ? 'locked' : ''}`;
+    // Pooled GPU-composited world target markers (ZERO innerHTML thrashing!)
+    if (!hidePlayHud) {
+      const seen = new Set<string>();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      for (const m of h.markers) {
+        if (!m.inFront) continue;
+        const id = m.id;
+        seen.add(id);
+        let entry = this.markerPool.get(id);
+        if (!entry) {
+          const el = document.createElement('div');
+          const box = document.createElement('div');
+          box.className = 'marker-box';
+          const labelEl = document.createElement('div');
+          labelEl.className = 'marker-label';
+          el.append(box, labelEl);
+          this.markersEl.appendChild(el);
+          entry = { el, labelEl, lastCls: '', lastText: '' };
+          this.markerPool.set(id, entry);
+        }
+        const cls = `marker ${m.type}${m.isLocked ? ' locked' : ''}`;
+        if (cls !== entry.lastCls) {
+          entry.el.className = cls;
+          entry.lastCls = cls;
+        }
         const lockTxt = m.isLocked ? ' · LOCK' : m.isLocking ? ` · ${Math.round(m.lockProgress * 100)}%` : '';
-        return `
-          <div class="${cls}" style="left:${(m.x * 100).toFixed(2)}%;top:${(m.y * 100).toFixed(2)}%;">
-            <div class="marker-box"></div>
-            <div class="marker-label">${m.label} ${m.distance}m${lockTxt}</div>
-          </div>
-        `;
-      })
-      .join('');
+        const text = `${m.label} ${m.distance}m${lockTxt}`;
+        if (text !== entry.lastText) {
+          entry.labelEl.textContent = text;
+          entry.lastText = text;
+        }
+        entry.el.style.display = 'block';
+        entry.el.style.transform = `translate3d(${(m.x * vw).toFixed(1)}px, ${(m.y * vh).toFixed(1)}px, 0) translate(-50%, -50%)`;
+      }
+      for (const [id, entry] of this.markerPool) {
+        if (!seen.has(id)) entry.el.style.display = 'none';
+      }
+    }
   }
 
   public updatePerf(p: PerfSnapshot) {
     if (!this.game.showPerf) return;
-    this.perfEl.innerHTML = `
-      <span><b>${p.preset}</b></span>
-      <span>FPS ${p.fps}</span>
-      <span>AVG ${p.avgFps}</span>
-      <span>1%L ${p.onePercentLow}</span>
-      <span>DC ${p.drawCalls}</span>
-      <span>TRI ${Math.round(p.triangles / 1000)}k</span>
-      <span>TEX ${p.textureMemoryMB}MB</span>
-    `;
+    this.perfEl.textContent = `${p.preset} | FPS ${p.fps} | AVG ${p.avgFps} | 1%L ${p.onePercentLow} | DC ${p.drawCalls} | ${Math.round(p.triangles / 1000)}k tri | ${p.textureMemoryMB}MB`;
   }
 
   public onSettings(_s: GameSettings) {}
