@@ -204,9 +204,9 @@ export class CameraRig {
       return;
     }
 
-    // Spring-arm chase or lock-on with look-ahead & bank offset
-    const lagBack = (afterburner ? 31.8 : 26.8) + easedSpeed * 4.0 - nearMissFactor * 4.5;
-    const lookTarget = Vector3.Lerp(this.lookAheadSmooth, fwd, Math.min(1, dt * 6.0));
+    // Spring-arm chase or lock-on with responsive Sky Fighters 3D style bank framing
+    const lagBack = (afterburner ? 28.5 : 23.5) + easedSpeed * 3.5 - nearMissFactor * 4.0;
+    const lookTarget = Vector3.Lerp(this.lookAheadSmooth, fwd, Math.min(1, dt * 7.5));
     this.lookAheadSmooth.copyFrom(lookTarget).normalize();
 
     let desiredPos: Vector3;
@@ -214,14 +214,14 @@ export class CameraRig {
 
     if (mode === 'lockon' && lockTargetPos) {
       const toT = lockTargetPos.subtract(playerPos).normalize();
-      desiredPos = playerPos.subtract(toT.scale(29)).add(new Vector3(0, 8.8, 0)).add(right.scale(-rollInput * 2.2));
+      desiredPos = playerPos.subtract(toT.scale(26)).add(new Vector3(0, 7.8, 0)).add(right.scale(-rollInput * 2.0));
       desiredTarget = playerPos.add(toT.scale(140));
     } else {
       desiredPos = playerPos
         .subtract(fwd.scale(lagBack))
-        .add(up.scale(6.2))
-        .add(right.scale(-rollInput * 2.8));
-      desiredTarget = playerPos.add(this.lookAheadSmooth.scale(105)).add(up.scale(1.4));
+        .add(up.scale(5.4))
+        .add(right.scale(-rollInput * 2.4));
+      desiredTarget = playerPos.add(this.lookAheadSmooth.scale(105)).add(up.scale(1.1));
     }
 
     // Smooth spring follow (no jitter at high speed far from origin)

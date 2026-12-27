@@ -62,6 +62,10 @@ export class PlayerJet {
   public cockpitFrame: TransformNode;
 
   private surfaces: ProceduralControlSurfaces;
+  // Sky Fighters 3D style coordinated bank-to-turn state (prevents unwanted inverted spinning!)
+  private headingYaw = 0;
+  private flightPitch = 0; // radians (+ = nose down in LH Babylon Y-up Euler, handled cleanly below)
+  private flightBank = 0; // radians (+ = left wing up / right bank in LH)
   private pitchRate = 0;
   private rollRate = 0;
   private yawRate = 0;
@@ -240,9 +244,12 @@ export class PlayerJet {
 
   public reset(pos = new Vector3(0, 118, -1420), headingYaw = 0) {
     this.position.copyFrom(pos);
+    this.headingYaw = headingYaw;
+    this.flightPitch = 0;
+    this.flightBank = 0;
     this.rotation = Quaternion.RotationYawPitchRoll(headingYaw, 0, 0);
-    this.speed = 152;
-    this.throttle = 0.68;
+    this.speed = 165;
+    this.throttle = 0.65;
     this.afterburner = false;
     this.stalling = false;
     this.hp = this.maxHp;
@@ -280,71 +287,70 @@ export class PlayerJet {
 
     // Smooth throttle ramp (feels weighty & predictable holding touch ▲/▼ chevrons)
     if (input.throttleDelta !== 0) {
-      this.throttle += input.throttleDelta * dt * 0.42;
+      this.throttle += input.throttleDelta * dt * 0.48;
     } else if (this.throttle > 1.0 && !input.afterburner) {
       this.throttle -= dt * 0.35;
     }
     const maxThr = input.afterburner ? 1.32 : 1.0;
-    this.throttle = Math.max(0.18, Math.min(maxThr, this.throttle));
+    this.throttle = Math.max(0.22, Math.min(maxThr, this.throttle));
     this.afterburner = input.afterburner || this.throttle > 1.02;
 
-    // Realistic heavy fighter-jet aerodynamic inertia & damped angular rates (never twitchy!)
-    const authority = Math.max(0.32, Math.min(1.0, this.speed / 135));
-    const targetPitch = input.pitch * 1.12 * authority;
-    const targetRoll = -input.roll * 1.65 * authority;
-    const targetYaw = input.yaw * 0.62 * authority;
+    // -------------------------------------------------------------------------
+    // Sky Fighters 3D (com.Bingo.Fighter) inspired coordinated bank-to-turn physics:
+    // • Left/Right smoothly banks up to ±68° and carves a tight turn (auto-levels on release!)
+    // • Up/Down pitches cleanly within ±62° with gentle horizon stabilization on release
+    // • Tight speed-dependent turn radius (slowing slightly makes dogfight turns razor-sharp)
+    // • Crisp grip with subtle momentum curve — no unwanted 360° upside-down spin or mushy slip
+    // -------------------------------------------------------------------------
+    const maxBank = 1.18; // ~68 degrees crisp fighter bank
+    const targetBank = -input.roll * maxBank;
+    const bankBlend = Math.abs(input.roll) > 0.04 ? 6.2 : 4.4; // slightly faster auto-level feel
+    const prevBank = this.flightBank;
+    this.flightBank += (targetBank - this.flightBank) * Math.min(1, dt * bankBlend);
+    this.rollRate = (this.flightBank - prevBank) / Math.max(0.001, dt);
 
-    const blend = Math.min(1, dt * 3.8);
-    this.pitchRate += (targetPitch - this.pitchRate) * blend;
-    this.rollRate += (targetRoll - this.rollRate) * blend;
-    this.yawRate += (targetYaw - this.yawRate) * blend;
+    // Turning rate tightens naturally when flying slower (classic arcade dogfight sweet spot!)
+    const turnAgility = 1.25 - Math.min(0.45, Math.max(0, (this.speed - 120) / 360));
+    const bankTurnRate = -Math.sin(this.flightBank) * 1.18 * turnAgility;
+    const directYawRate = input.yaw * 0.72;
+    this.yawRate += (bankTurnRate + directYawRate - this.yawRate) * Math.min(1, dt * 8.0);
+    this.headingYaw += this.yawRate * dt;
 
-    // Apply local rotation delta (pitch around local X, yaw around local Y, roll around local Z)
-    const dq = Quaternion.RotationYawPitchRoll(this.yawRate * dt, -this.pitchRate * dt, this.rollRate * dt);
-    this.rotation.multiplyInPlace(dq);
+    // Pitch control: natural arcade response + smooth self-stabilization when stick released
+    const targetPitchRate = input.pitch * 1.08 * turnAgility;
+    this.pitchRate += (targetPitchRate - this.pitchRate) * Math.min(1, dt * 7.2);
+    this.flightPitch += -this.pitchRate * dt;
+    if (Math.abs(input.pitch) < 0.04) {
+      // Gently level out pitch toward horizon when player releases stick
+      this.flightPitch += (0 - this.flightPitch) * Math.min(1, dt * 0.65);
+    }
+    const maxPitch = 1.08; // ~62 degrees climb/dive clamp
+    this.flightPitch = Math.max(-maxPitch, Math.min(maxPitch, this.flightPitch));
+
+    // Reconstruct clean gimbal-free orientation quaternion
+    this.rotation = Quaternion.RotationYawPitchRoll(this.headingYaw, this.flightPitch, this.flightBank);
     this.rotation.normalize();
 
-    // Bank-to-turn assist (makes arcade canyon carving feel super cinematic!)
+    // Update world transform first so getForward() matches the exact nose vector
+    this.root.position.copyFrom(this.position);
+    this.root.rotationQuaternion = this.rotation;
+    this.root.computeWorldMatrix(true);
     const fwd = this.getForward();
-    const right = this.getRight();
-    const up = this.getUp();
-    const bankSin = -right.y;
-    const bankTurnYaw = bankSin * 0.85 * authority * dt;
-    if (Math.abs(bankTurnYaw) > 0.0001) {
-      const worldTurn = Quaternion.RotationAxis(Vector3.Up(), bankTurnYaw);
-      this.rotation = worldTurn.multiply(this.rotation);
-      this.rotation.normalize();
-    }
 
-    // Subtle pitch-level gentle assist when no input and flying upright
-    if (Math.abs(input.roll) < 0.05 && Math.abs(bankSin) < 0.35 && up.y > 0.4) {
-      const lvl = Quaternion.RotationAxis(fwd, -bankSin * 0.25 * dt);
-      this.rotation = lvl.multiply(this.rotation);
-    }
+    // Responsive arcade airspeed envelope (108 m/s airbrake .. 168 m/s cruise .. 315 m/s afterburner)
+    // Gentle climb/dive energy exchange without annoying random mid-dogfight stalls
+    const targetSpeed = 92 + this.throttle * 142 + (this.afterburner ? 82 : 0);
+    const accel = this.afterburner ? 68 : 44;
+    const gravityEffect = -fwd.y * 22;
+    this.speed += ((targetSpeed - this.speed) * (accel / 100) + gravityEffect) * dt;
+    this.speed = Math.max(96, Math.min(325, this.speed));
+    this.stalling = false;
 
-    // Speed dynamics: thrust vs drag vs pitch gravity component + stall at low speed
-    const targetSpeed = 62 + this.throttle * 185 + (this.afterburner ? 68 : 0);
-    const accel = this.afterburner ? 62 : 34;
-    const gravityEffect = -fwd.y * 28;
-    this.speed += ((targetSpeed - this.speed) * (accel / 120) + gravityEffect) * dt;
-    this.speed = Math.max(42, Math.min(355, this.speed));
-    this.stalling = this.speed < 72;
-
-    if (this.stalling) {
-      // Gentle stall nose-drop recovery cue
-      const drop = Quaternion.RotationYawPitchRoll(0, 0.35 * dt, 0);
-      this.rotation.multiplyInPlace(drop);
-      this.rotation.normalize();
-    }
-
-    // Integrate momentum velocity
-    const desiredVel = this.getForward().scale(this.speed);
-    this.velocity.x += (desiredVel.x - this.velocity.x) * Math.min(1, dt * 4.8);
-    this.velocity.y += (desiredVel.y - this.velocity.y) * Math.min(1, dt * 4.8);
-    this.velocity.z += (desiredVel.z - this.velocity.z) * Math.min(1, dt * 4.8);
-    if (this.stalling) {
-      this.velocity.y -= 18 * dt;
-    }
+    // Crisp velocity alignment (tight agile grip — jet goes right where the nose points!)
+    const desiredVel = fwd.scale(this.speed);
+    this.velocity.x += (desiredVel.x - this.velocity.x) * Math.min(1, dt * 11.5);
+    this.velocity.y += (desiredVel.y - this.velocity.y) * Math.min(1, dt * 11.5);
+    this.velocity.z += (desiredVel.z - this.velocity.z) * Math.min(1, dt * 11.5);
 
     this.position.addInPlace(this.velocity.scale(dt));
 
@@ -397,8 +403,8 @@ export class PlayerJet {
       }
     }
 
-    // Approximate G-force telemetry
-    this.gForce = 1.0 + Math.abs(this.pitchRate) * (this.speed / 58) * 1.45;
+    // Approximate G-force telemetry (reflects both pitch pulls & high-G banked turns!)
+    this.gForce = 1.0 + (Math.abs(this.pitchRate) + Math.abs(this.yawRate) * 0.9) * (this.speed / 65) * 1.3;
 
     // Smooth blended control surface animations
     this.surfaces.aileronL.rotation.x += (-input.roll * 0.48 - this.surfaces.aileronL.rotation.x) * Math.min(1, dt * 12);
