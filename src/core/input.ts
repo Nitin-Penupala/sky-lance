@@ -119,8 +119,16 @@ export class InputManager {
   }
 
   public setTouchStick(roll: number, pitch: number) {
-    this.touchRoll = Math.max(-1, Math.min(1, roll));
-    this.touchPitch = Math.max(-1, Math.min(1, pitch));
+    // Realistic progressive curve with comfortable deadzone so small thumb moves give smooth control
+    const shape = (v: number) => {
+      const a = Math.abs(v);
+      const dead = 0.08;
+      if (a < dead) return 0;
+      const n = Math.min(1, (a - dead) / (1 - dead));
+      return Math.sign(v) * Math.pow(n, 1.85);
+    };
+    this.touchRoll = shape(roll);
+    this.touchPitch = shape(pitch);
   }
 
   public setTouchThrottle(delta: number) {
@@ -246,9 +254,11 @@ export class InputManager {
     }
 
     const sign = this.invertPitch ? -1 : 1;
-    out.pitch = Math.max(-1, Math.min(1, pitch * sign));
-    out.roll = Math.max(-1, Math.min(1, roll));
-    out.yaw = Math.max(-1, Math.min(1, yaw));
+    // Apply user sensitivity smoothly across pitch/roll/yaw (default 0.65 = weighty, realistic jet handling)
+    const sens = Math.max(0.35, Math.min(1.5, this.sensitivity));
+    out.pitch = Math.max(-1, Math.min(1, pitch * sign * sens));
+    out.roll = Math.max(-1, Math.min(1, roll * sens));
+    out.yaw = Math.max(-1, Math.min(1, yaw * sens));
     out.throttleDelta = Math.max(-1, Math.min(1, out.throttleDelta));
 
     return out;

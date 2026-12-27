@@ -179,15 +179,19 @@ export class SkyLanceGame {
       if (n >= 1 && n <= 5) this.chapterParam = n;
     }
 
+    const isNativeMobile = Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
+    const needsScreenshotBuffer = Boolean(this.shotParam) || this.showPerf || this.botMode;
+
     this.engine = new Engine(canvas, true, {
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: needsScreenshotBuffer,
       stencil: true,
-      antialias: true,
+      antialias: !isNativeMobile,
       powerPreference: 'high-performance',
+      adaptToDeviceRatio: true,
     });
 
     const preset = QUALITY_PRESETS[this.settings.quality];
-    this.engine.setHardwareScalingLevel(preset.hardwareScaling);
+    this.engine.setHardwareScalingLevel(isNativeMobile ? Math.max(1.0, preset.hardwareScaling) : preset.hardwareScaling);
 
     this.scene = new Scene(this.engine);
     // ~42mm equivalent cinematic FOV
@@ -203,6 +207,16 @@ export class SkyLanceGame {
 
     this.audio = new AudioEngine();
     this.audio.setVolumes(this.settings.masterVolume, this.settings.sfxVolume, this.settings.musicVolume);
+    // Unlock audio cleanly on first touch/click/key on Android WebView & desktop browsers
+    const unlockOnce = () => {
+      this.audio.unlock();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('touchstart', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('touchstart', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce, { passive: true });
   }
 
   public async init() {
@@ -1339,6 +1353,7 @@ export class SkyLanceGame {
         this.gVignette += (targetVig - this.gVignette) * Math.min(1, realDt * 4.5);
 
         const canyonReverb = inCanyonCorridor ? Math.max(0, Math.min(1, (240 - this.player.position.y) / 140)) : 0;
+        const terrainWarning = groundY > 4 ? this.player.position.y - groundY < 38 : this.player.position.y < 24;
         this.audio.update(
           realDt,
           true,
@@ -1351,7 +1366,9 @@ export class SkyLanceGame {
           Math.max(0, Math.min(1, 1 - (enemiesLeft + radarsLeft) / 7)),
           this.player.gForce,
           canyonReverb,
-          this.timeScale
+          this.timeScale,
+          terrainWarning,
+          this.player.stalling
         );
       } else if (this.phase === 'title') {
         this.vfx.update(realDt, 0.08, 0.38, this.player.abCones, this.player.vapourCone);

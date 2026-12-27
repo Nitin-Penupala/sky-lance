@@ -43,7 +43,7 @@ export interface WorldEnvironment {
 }
 
 function createProceduralSandstoneTextures(scene: Scene) {
-  const size = 512;
+  const size = 1024;
   const detailTex = new DynamicTexture('sandstoneDetail', { width: size, height: size }, scene, true);
   const dCtx = detailTex.getContext() as CanvasRenderingContext2D;
   const img = dCtx.createImageData(size, size);
@@ -53,17 +53,19 @@ function createProceduralSandstoneTextures(scene: Scene) {
     for (let x = 0; x < size; x++) {
       const u = x / size;
       const v = y / size;
-      const strata = Math.sin(v * Math.PI * 8 + fbm(u * 4, v * 4, 2) * 2.2) * 0.5 + 0.5;
-      const grain = fbm(u * 20, v * 20, 4);
-      const cracks = Math.abs(fbm(u * 10 + 3, v * 10, 3) - 0.5) * 2;
-      heights[y * size + x] = strata * 0.35 + grain * 0.5 + cracks * 0.15;
+      const warp = fbm(u * 6, v * 6, 3) * 1.8;
+      const strata = Math.sin(v * Math.PI * 10 + warp) * 0.5 + 0.5;
+      const grain = fbm(u * 28, v * 28, 4);
+      const fine = fbm(u * 64 + 7.1, v * 64 - 2.3, 2);
+      const cracks = Math.abs(fbm(u * 14 + 3, v * 14, 3) - 0.5) * 2;
+      heights[y * size + x] = strata * 0.32 + grain * 0.40 + fine * 0.16 + cracks * 0.12;
 
-      const lum = Math.max(0.76, Math.min(1.0, 0.88 + (strata - 0.5) * 0.08 + (grain - 0.5) * 0.14 + (cracks - 0.5) * 0.06));
+      const lum = Math.max(0.72, Math.min(1.0, 0.87 + (strata - 0.5) * 0.12 + (grain - 0.5) * 0.16 + (fine - 0.5) * 0.08 + (cracks - 0.5) * 0.08));
       const idx = (y * size + x) * 4;
       const val = Math.round(lum * 255);
-      img.data[idx] = Math.min(255, Math.round(val * 1.02));
+      img.data[idx] = Math.min(255, Math.round(val * 1.03));
       img.data[idx + 1] = Math.round(val * 0.99);
-      img.data[idx + 2] = Math.round(val * 0.95);
+      img.data[idx + 2] = Math.round(val * 0.94);
       img.data[idx + 3] = 255;
     }
   }
@@ -71,14 +73,14 @@ function createProceduralSandstoneTextures(scene: Scene) {
   detailTex.update(true);
   detailTex.wrapU = Texture.WRAP_ADDRESSMODE;
   detailTex.wrapV = Texture.WRAP_ADDRESSMODE;
-  detailTex.uScale = 24;
-  detailTex.vScale = 24;
+  detailTex.uScale = 28;
+  detailTex.vScale = 28;
 
-  // True tangent-space RGB normal map (prevents PBR contour banding!)
+  // Crisp 1024px tangent-space RGB normal map (stronger micro-relief without contour banding!)
   const normalTex = new DynamicTexture('sandstoneNormal', { width: size, height: size }, scene, true);
   const nCtx = normalTex.getContext() as CanvasRenderingContext2D;
   const nImg = nCtx.createImageData(size, size);
-  const strength = 2.6;
+  const strength = 3.8;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const hL = heights[y * size + ((x - 1 + size) % size)];
@@ -101,8 +103,8 @@ function createProceduralSandstoneTextures(scene: Scene) {
   normalTex.update(true);
   normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
   normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
-  normalTex.uScale = 24;
-  normalTex.vScale = 24;
+  normalTex.uScale = 28;
+  normalTex.vScale = 28;
 
   return { detailTex, bumpTex: normalTex };
 }
@@ -216,7 +218,7 @@ function buildTerrainMesh(scene: Scene, subdivisions: number): Mesh {
   const { detailTex, bumpTex } = createProceduralSandstoneTextures(scene);
   mat.albedoTexture = detailTex;
   mat.bumpTexture = bumpTex;
-  mat.bumpTexture.level = 0.55;
+  mat.bumpTexture.level = 0.72;
   mat.invertNormalMapX = false;
   mat.invertNormalMapY = false;
   mat.metallic = 0.0;
@@ -315,29 +317,32 @@ function registerOceanShaders() {
       float fresnel = pow(1.0 - ndv, 4.2);
       fresnel = clamp(0.04 + fresnel * 0.96, 0.04, 0.95);
 
-      // Deep realistic marine blue-slate water
-      vec3 deepColor = vec3(0.018, 0.055, 0.088);
-      vec3 shallowColor = vec3(0.045, 0.145, 0.175);
-      float coastApprox = smoothstep(-1150.0, -680.0, vWorldPos.z);
+      // Deeper realistic sapphire-marine ocean with subtle coastal turquoise subsurface scatter
+      vec3 deepColor = vec3(0.012, 0.048, 0.095);
+      vec3 shallowColor = vec3(0.038, 0.175, 0.215);
+      float coastApprox = smoothstep(-1250.0, -640.0, vWorldPos.z);
       vec3 waterCol = mix(deepColor, shallowColor, coastApprox);
+      // Sunlit wave crest subsurface glow
+      float sss = pow(max(dot(V, -L), 0.0), 3.0) * smoothstep(-0.1, 0.85, vWave) * 0.14;
+      waterCol += vec3(0.04, 0.20, 0.18) * sss;
 
       // Sky reflection gradient
       vec3 R = reflect(-V, N);
       float skyT = clamp(R.y * 1.6, 0.0, 1.0);
-      vec3 skyRefl = mix(uHorizonColor, uZenithColor, pow(skyT, 0.65));
+      vec3 skyRefl = mix(uHorizonColor, uZenithColor, pow(skyT, 0.62));
 
-      // Warm sunrise sun glitter path (GGX-like tight + broad lobe)
+      // Warm sunrise sun glitter path (crisp GGX-like tight core + warm broad shimmer)
       vec3 H = normalize(L + V);
       float ndh = max(dot(N, H), 0.0);
-      float specTight = pow(ndh, 380.0) * 3.8;
-      float specBroad = pow(ndh, 28.0) * 0.35;
+      float specTight = pow(ndh, 520.0) * 4.8;
+      float specBroad = pow(ndh, 32.0) * 0.42;
       vec3 sunGlow = uSunColor * (specTight + specBroad);
 
       vec3 col = mix(waterCol, skyRefl, fresnel) + sunGlow;
 
-      // Subtle whitecap crest hints on higher waves
-      float foam = smoothstep(0.62, 1.15, vWave + r2 * 0.45) * 0.22;
-      col = mix(col, vec3(0.76, 0.78, 0.80), foam);
+      // Soft whitecap crest foam on higher swells & near coastline
+      float foam = smoothstep(0.54, 1.10, vWave + r2 * 0.48) * 0.28 + smoothstep(-810.0, -690.0, vWorldPos.z) * r3 * 0.18;
+      col = mix(col, vec3(0.84, 0.87, 0.89), clamp(foam, 0.0, 0.42));
 
       // Aerial perspective fade into warm sunrise horizon haze
       float dist = length(uCamPos - vWorldPos);
@@ -392,25 +397,32 @@ function buildOceanMesh(scene: Scene, sunDir: Vector3): { mesh: Mesh; mat: Shade
 }
 
 function createCloudPuffTexture(scene: Scene): DynamicTexture {
-  const sz = 256;
+  const sz = 512;
   const tex = new DynamicTexture('cloudPuffTex', { width: sz, height: sz }, scene, true);
   const ctx = tex.getContext() as CanvasRenderingContext2D;
   ctx.clearRect(0, 0, sz, sz);
-  // Layered soft organic puffs lit warmly from top-right sunrise
+  // Multi-lobed photographic cumulus lit warmly on sunlit crown, cool lavender-slate underside
   const blobs = [
-    [128, 134, 90, 0.52],
-    [88, 146, 68, 0.42],
-    [168, 142, 72, 0.44],
-    [118, 108, 76, 0.48],
-    [152, 118, 62, 0.40],
-    [66, 152, 46, 0.28],
-    [194, 152, 50, 0.30],
-  ];
-  for (const [bx, by, br, alpha] of blobs) {
-    const g = ctx.createRadialGradient(bx, by - br * 0.18, br * 0.08, bx, by, br);
-    g.addColorStop(0, `rgba(255, 240, 224, ${alpha})`);
-    g.addColorStop(0.55, `rgba(225, 206, 194, ${alpha * 0.55})`);
-    g.addColorStop(1, 'rgba(180, 172, 178, 0)');
+    [256, 290, 155, 0.56, 'bottom'],
+    [168, 295, 118, 0.48, 'bottom'],
+    [346, 292, 124, 0.48, 'bottom'],
+    [216, 218, 134, 0.66, 'top'],
+    [300, 224, 118, 0.62, 'top'],
+    [258, 174, 102, 0.58, 'top'],
+    [118, 306, 86, 0.36, 'bottom'],
+    [392, 304, 88, 0.36, 'bottom'],
+  ] as const;
+  for (const [bx, by, br, alpha, side] of blobs) {
+    const g = ctx.createRadialGradient(bx, by - br * 0.22, br * 0.08, bx, by, br);
+    if (side === 'top') {
+      g.addColorStop(0, `rgba(255, 248, 236, ${alpha})`);
+      g.addColorStop(0.55, `rgba(238, 222, 206, ${alpha * 0.58})`);
+      g.addColorStop(1, 'rgba(205, 194, 194, 0)');
+    } else {
+      g.addColorStop(0, `rgba(220, 206, 198, ${alpha * 0.9})`);
+      g.addColorStop(0.58, `rgba(176, 170, 180, ${alpha * 0.48})`);
+      g.addColorStop(1, 'rgba(155, 152, 166, 0)');
+    }
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(bx, by, br, 0, Math.PI * 2);
@@ -426,35 +438,37 @@ function buildClouds(scene: Scene, count: number): { root: TransformNode; meshes
   const tex = createCloudPuffTexture(scene);
   const mat = new StandardMaterial('cloudMat', scene);
   mat.diffuseTexture = tex;
-  mat.emissiveColor = new Color3(0.48, 0.40, 0.34);
-  mat.diffuseColor = new Color3(0.95, 0.86, 0.78);
+  mat.opacityTexture = tex;
+  mat.emissiveColor = new Color3(0.58, 0.48, 0.42);
+  mat.diffuseColor = new Color3(0.98, 0.92, 0.86);
   mat.specularColor = Color3.Black();
   mat.useAlphaFromDiffuseTexture = true;
   mat.disableLighting = true;
   mat.backFaceCulling = false;
-  mat.alpha = 0.62;
+  mat.alpha = 0.78;
   mat.disableDepthWrite = true;
 
   const meshes: Mesh[] = [];
-  // Seeded deterministic scatter so clouds frame the horizon & canyon flight path
   let seed = 4219;
   const rnd = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
 
-  for (let i = 0; i < count; i++) {
-    const w = 360 + rnd() * 540;
-    const h = 110 + rnd() * 140;
+  // Create lush multi-layered 3D cumulus decks at low, mid, and high altitudes (including right over the canyon!)
+  const total = Math.max(count, 42);
+  for (let i = 0; i < total; i++) {
+    const clusterX = (rnd() - 0.5) * 6400;
+    const clusterY = i < 14 ? 220 + rnd() * 140 : 340 + rnd() * 440;
+    const clusterZ = -2600 + rnd() * 6800;
+    const w = 420 + rnd() * 560;
+    const h = 165 + rnd() * 195;
+
     const plane = MeshBuilder.CreatePlane(`cloud_${i}`, { width: w, height: h }, scene);
     plane.parent = root;
     plane.material = mat;
     plane.billboardMode = Mesh.BILLBOARDMODE_Y;
-    plane.position.set(
-      (rnd() - 0.5) * 6200,
-      260 + rnd() * 480,
-      -2600 + rnd() * 6800
-    );
+    plane.position.set(clusterX, clusterY, clusterZ);
     plane.isPickable = false;
     plane.receiveShadows = false;
     meshes.push(plane);

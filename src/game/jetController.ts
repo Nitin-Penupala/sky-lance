@@ -278,23 +278,23 @@ export class PlayerJet {
     if (input.toggleCanopy) this.canopyOpen = !this.canopyOpen;
     this.flareCooldown = Math.max(0, this.flareCooldown - dt);
 
-    // Throttle & afterburner
+    // Smooth throttle ramp (feels weighty & predictable holding touch ▲/▼ chevrons)
     if (input.throttleDelta !== 0) {
-      this.throttle += input.throttleDelta * dt * 0.62;
+      this.throttle += input.throttleDelta * dt * 0.42;
     } else if (this.throttle > 1.0 && !input.afterburner) {
-      this.throttle -= dt * 0.45;
+      this.throttle -= dt * 0.35;
     }
     const maxThr = input.afterburner ? 1.32 : 1.0;
     this.throttle = Math.max(0.18, Math.min(maxThr, this.throttle));
     this.afterburner = input.afterburner || this.throttle > 1.02;
 
-    // Arcade-leaning rotational rates with smooth inertia & auto-leveling bank feel
-    const authority = Math.max(0.35, Math.min(1.0, this.speed / 120));
-    const targetPitch = input.pitch * 1.55 * authority;
-    const targetRoll = -input.roll * 2.55 * authority;
-    const targetYaw = input.yaw * 0.92 * authority;
+    // Realistic heavy fighter-jet aerodynamic inertia & damped angular rates (never twitchy!)
+    const authority = Math.max(0.32, Math.min(1.0, this.speed / 135));
+    const targetPitch = input.pitch * 1.12 * authority;
+    const targetRoll = -input.roll * 1.65 * authority;
+    const targetYaw = input.yaw * 0.62 * authority;
 
-    const blend = Math.min(1, dt * 6.5);
+    const blend = Math.min(1, dt * 3.8);
     this.pitchRate += (targetPitch - this.pitchRate) * blend;
     this.rollRate += (targetRoll - this.rollRate) * blend;
     this.yawRate += (targetYaw - this.yawRate) * blend;

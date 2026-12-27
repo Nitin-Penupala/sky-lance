@@ -4,11 +4,11 @@ const STORAGE_KEY = 'sky_lance_settings_v1';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   quality: 'High',
-  masterVolume: 0.75,
-  sfxVolume: 0.85,
-  musicVolume: 0.55,
+  masterVolume: 0.85,
+  sfxVolume: 0.92,
+  musicVolume: 0.48,
   invertPitch: false,
-  sensitivity: 1.0,
+  sensitivity: 0.65,
   cameraMode: 'chase',
   autoQualityDone: false,
 };
