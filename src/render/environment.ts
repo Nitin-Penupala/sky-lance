@@ -489,21 +489,79 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
   scene.fogDensity = 0.000145;
   scene.fogColor = new Color3(0.83, 0.66, 0.52);
 
-  // Load CC0 Poly Haven HDRI for physically accurate IBL (256 face size saves ~65 MB VRAM)
+  // Load CC0 Poly Haven HDRI for physically accurate PBR IBL reflections
   const hdrTex = new HDRCubeTexture(HDRI_ASSET.file, scene, 256, false, true, false, true);
   scene.environmentTexture = hdrTex;
   scene.environmentIntensity = 0.85;
 
-  // Skybox driven by the same sunrise HDRI so lighting, reflections, and sky agree 100%
-  const skyMesh = MeshBuilder.CreateBox('skyBox', { size: 28000 }, scene);
-  const skyMat = new StandardMaterial('skyMat', scene);
+  // Razor-sharp procedural atmospheric sunrise sky dome shader (eliminates blurry low-res HDRI mountain photos!)
+  if (!Effect.ShadersStore['skyLanceSkyVertexShader']) {
+    Effect.ShadersStore['skyLanceSkyVertexShader'] = `
+      precision highp float;
+      attribute vec3 position;
+      uniform mat4 worldViewProjection;
+      varying vec3 vDir;
+      void main(void) {
+        vDir = normalize(position);
+        gl_Position = worldViewProjection * vec4(position, 1.0);
+      }
+    `;
+    Effect.ShadersStore['skyLanceSkyFragmentShader'] = `
+      precision highp float;
+      varying vec3 vDir;
+      uniform vec3 uSunFrom;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uZenithColor;
+      uniform vec3 uSunColor;
+      uniform float uStormMix;
+      void main(void) {
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, -0.15, 1.0);
+        float grad = pow(clamp(h, 0.0, 1.0), 0.52);
+        vec3 sky = mix(uHorizonColor, uZenithColor, grad);
+
+        // Warm golden horizon atmospheric scattering belt
+        float belt = exp(-abs(h - 0.015) * 9.5);
+        sky = mix(sky, mix(uSunColor, uHorizonColor, 0.45), belt * (0.48 - uStormMix * 0.35));
+
+        // Crisp Mie solar glow & tight solar disc
+        float sDot = max(dot(d, normalize(uSunFrom)), 0.0);
+        float mieHalo = pow(sDot, 14.0) * 0.42 + pow(sDot, 160.0) * 0.95;
+        float sunCore = smoothstep(0.9985, 0.9996, sDot) * 2.2;
+        sky += uSunColor * (mieHalo + sunCore) * (1.0 - uStormMix * 0.85);
+
+        // Subtle high-altitude cirrus wisp streaks above horizon
+        float wisp = sin(d.x * 22.0 + d.z * 9.0) * cos(d.z * 16.0 - d.x * 11.0);
+        float cirrusMask = smoothstep(0.12, 0.32, h) * (1.0 - smoothstep(0.55, 0.85, h)) * smoothstep(0.35, 0.9, wisp);
+        sky = mix(sky, vec3(0.96, 0.89, 0.82), cirrusMask * 0.14 * (1.0 - uStormMix * 0.7));
+
+        // Ground bounce below horizon
+        if (d.y < 0.0) {
+          sky = mix(uHorizonColor * 0.72, uHorizonColor * 0.42, clamp(-d.y * 5.0, 0.0, 1.0));
+        }
+
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `;
+  }
+
+  const skyMesh = MeshBuilder.CreateSphere('skyBox', { diameter: 28000, segments: 32, sideOrientation: Mesh.BACKSIDE }, scene);
+  const skyMat = new ShaderMaterial(
+    'skyShader',
+    scene,
+    { vertex: 'skyLanceSky', fragment: 'skyLanceSky' },
+    {
+      attributes: ['position'],
+      uniforms: ['worldViewProjection', 'uSunFrom', 'uHorizonColor', 'uZenithColor', 'uSunColor', 'uStormMix'],
+    }
+  );
+  skyMat.setVector3('uSunFrom', sunFrom);
+  skyMat.setVector3('uHorizonColor', new Vector3(0.86, 0.70, 0.56));
+  skyMat.setVector3('uZenithColor', new Vector3(0.14, 0.28, 0.49));
+  skyMat.setVector3('uSunColor', new Vector3(1.0, 0.82, 0.60));
+  skyMat.setFloat('uStormMix', 0.0);
   skyMat.backFaceCulling = false;
-  skyMat.reflectionTexture = hdrTex;
-  skyMat.reflectionTexture.coordinatesMode = Texture.SKYBOX_MODE;
-  skyMat.diffuseColor = Color3.Black();
-  skyMat.specularColor = Color3.Black();
-  skyMat.disableLighting = true;
-  skyMat.fogEnabled = false;
+  skyMat.disableDepthWrite = true;
   skyMesh.material = skyMat;
   skyMesh.infiniteDistance = true;
 
@@ -617,6 +675,10 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
     curZenith = Vector3.Lerp(curZenith, new Vector3(...mood.zenithVec), a);
     oceanMat.setVector3('uHorizonColor', curHorizon);
     oceanMat.setVector3('uZenithColor', curZenith);
+    skyMat.setVector3('uHorizonColor', curHorizon);
+    skyMat.setVector3('uZenithColor', curZenith);
+    skyMat.setVector3('uSunColor', new Vector3(mood.sunDiffuse.r, mood.sunDiffuse.g, mood.sunDiffuse.b));
+    skyMat.setFloat('uStormMix', mood.stormLightning ? 1.0 : 0.0);
   };
 
   const applyPreset = (next: QualityPresetConfig) => {

@@ -185,13 +185,13 @@ export class SkyLanceGame {
     this.engine = new Engine(canvas, true, {
       preserveDrawingBuffer: needsScreenshotBuffer,
       stencil: true,
-      antialias: !isNativeMobile,
+      antialias: true,
       powerPreference: 'high-performance',
       adaptToDeviceRatio: true,
     });
 
     const preset = QUALITY_PRESETS[this.settings.quality];
-    this.engine.setHardwareScalingLevel(isNativeMobile ? Math.max(1.0, preset.hardwareScaling) : preset.hardwareScaling);
+    this.applySmartScaling(preset.id);
 
     this.scene = new Scene(this.engine);
     // ~42mm equivalent cinematic FOV
@@ -508,10 +508,23 @@ export class SkyLanceGame {
     else if (this.phase === 'paused') this.setPhase('playing');
   }
 
+  private applySmartScaling(presetId: QualityPresetId) {
+    // True native-DPR scaling! On DPR=3 phones (e.g. OnePlus Nord 5), scaling=1.0 rendered at CSS 933x424 (blurry!).
+    // Using 1/targetDpr gives razor-sharp 1500-2100px native crispness while capping runaway 3x pixel fill.
+    const dpr = window.devicePixelRatio || 1;
+    let targetDpr = 1.0;
+    if (presetId === 'Ultra') targetDpr = Math.min(2.15, dpr);
+    else if (presetId === 'High') targetDpr = Math.min(1.75, dpr);
+    else if (presetId === 'Medium') targetDpr = Math.min(1.35, dpr);
+    else targetDpr = Math.min(1.0, dpr);
+    const level = 1 / Math.max(0.75, targetDpr);
+    this.engine.setHardwareScalingLevel(level);
+  }
+
   public setQuality(presetId: QualityPresetId, persist = true) {
     this.settings.quality = presetId;
     const cfg = QUALITY_PRESETS[presetId];
-    this.engine.setHardwareScalingLevel(cfg.hardwareScaling);
+    this.applySmartScaling(presetId);
     this.pipeline?.applyPreset(cfg);
     this.env?.applyPreset(cfg);
     if (persist) saveSettings(this.settings);
@@ -1020,13 +1033,19 @@ export class SkyLanceGame {
 
     for (const e of this.enemies) {
       if (!e.alive) continue;
+      const dist = Math.round(Vector3.Distance(this.player.position, e.position));
+      // Skip cluttering very distant (>4500m) off-zone enemy tags so HUD stays crystal clean
+      if (dist > 4500 && this.lockTargetId !== e.id) continue;
       const pr = project(e.position);
+      // Keep markers cleanly above the bottom health bar & touch controls
+      pr.y = Math.max(0.14, Math.min(0.79, pr.y));
+      pr.x = Math.max(0.08, Math.min(0.92, pr.x));
       out.push({
         id: e.id,
         label: e.label,
         type: 'enemy',
         ...pr,
-        distance: Math.round(Vector3.Distance(this.player.position, e.position)),
+        distance: dist,
         hpRatio: e.hp / e.maxHp,
         isLocked: this.lockTargetId === e.id && this.lockProgress >= 1,
         isLocking: this.lockTargetId === e.id && this.lockProgress < 1 && this.lockProgress > 0.05,

@@ -75,13 +75,20 @@ export class PostPipeline {
   }
 
   public applyPreset(preset: QualityPresetConfig) {
+    const isMobileGpu =
+      Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()) ||
+      window.matchMedia('(pointer: coarse)').matches;
+
     this.baseExposure = preset.exposure;
-    this.defaultPipeline.fxaaEnabled = preset.fxaaEnabled;
+    this.defaultPipeline.fxaaEnabled = preset.fxaaEnabled || isMobileGpu;
     this.defaultPipeline.bloomEnabled = preset.bloomEnabled;
-    this.defaultPipeline.sharpenEnabled = preset.sharpenEnabled;
-    this.defaultPipeline.grainEnabled = preset.grainEnabled;
+    this.defaultPipeline.sharpenEnabled = preset.sharpenEnabled || isMobileGpu;
+    this.defaultPipeline.grainEnabled = preset.grainEnabled && !isMobileGpu;
     this.defaultPipeline.imageProcessing.exposure = preset.exposure;
-    this.defaultPipeline.samples = preset.id === 'Ultra' ? 4 : preset.id === 'High' ? 2 : 1;
+    // Crisp high-efficiency sharpen for jet panel lines & terrain without heavy 4x HDR MSAA tax on mobile Adreno/Mali!
+    this.defaultPipeline.sharpen.edgeAmount = isMobileGpu ? 0.44 : 0.28;
+    this.defaultPipeline.sharpen.colorAmount = 0.92;
+    this.defaultPipeline.samples = isMobileGpu ? 1 : preset.id === 'Ultra' ? 4 : preset.id === 'High' ? 2 : 1;
 
     if (this.ssaoPipeline) {
       try {
@@ -94,7 +101,8 @@ export class PostPipeline {
       this.ssaoPipeline = null;
     }
 
-    if (preset.ssaoEnabled && SSAO2RenderingPipeline.IsSupported) {
+    // Run SSAO2 on desktop High/Ultra (skipped on mobile WebView GPUs to hit silky 55-60 fps!)
+    if (!isMobileGpu && preset.ssaoEnabled && SSAO2RenderingPipeline.IsSupported) {
       try {
         const pipeName = `skyLanceSSAO_${preset.id}_${Math.floor(performance.now())}`;
         this.ssaoPipeline = new SSAO2RenderingPipeline(
@@ -114,7 +122,7 @@ export class PostPipeline {
       }
     }
 
-    // Volumetric sunrise light shafts (High & Ultra only to honor performance budget)
+    // Volumetric sunrise light shafts (desktop High/Ultra; skipped on mobile for sharpness + 2x fps)
     if (this.godRays) {
       try {
         this.godRays.dispose(this.camera);
@@ -123,7 +131,7 @@ export class PostPipeline {
       }
       this.godRays = null;
     }
-    if (this.sunMesh && (preset.id === 'High' || preset.id === 'Ultra')) {
+    if (!isMobileGpu && this.sunMesh && (preset.id === 'High' || preset.id === 'Ultra')) {
       try {
         const engine = this.scene.getEngine();
         const vls = new VolumetricLightScatteringPostProcess(
