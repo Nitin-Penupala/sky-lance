@@ -18,4 +18,7 @@ ui = new UIController(uiRoot, game);
 // Expose lightweight debug handle for automated Playwright verification
 (window as unknown as { __SKY_LANCE__: SkyLanceGame }).__SKY_LANCE__ = game;
 
-void game.init();
+void game.init().catch((err) => {
+  console.error('[sky-lance] Fatal startup error:', err);
+  ui?.setLoadingText(`Startup error: ${err instanceof Error ? err.message : String(err)}`);
+});
