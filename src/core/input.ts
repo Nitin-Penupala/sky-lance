@@ -31,9 +31,11 @@ export class InputManager {
   private gearLatch = false;
   private canopyLatch = false;
 
-  // Touch state
+  // Touch state (raw + silky low-pass EMA smoothed!)
   private touchPitch = 0;
   private touchRoll = 0;
+  private smoothPitch = 0;
+  private smoothRoll = 0;
   private touchThrottleDelta = 0;
   private touchFire = false;
   private touchAfterburner = false;
@@ -116,6 +118,18 @@ export class InputManager {
     }) as EventListener);
 
     this.addListener(this.canvas, 'contextmenu', ((e: Event) => e.preventDefault()) as EventListener);
+  }
+
+  public resetControls() {
+    this.touchPitch = 0;
+    this.touchRoll = 0;
+    this.smoothPitch = 0;
+    this.smoothRoll = 0;
+    this.touchThrottleDelta = 0;
+    this.touchFire = false;
+    this.touchAfterburner = false;
+    this.pointerX = 0;
+    this.pointerY = 0;
   }
 
   public setTouchStick(roll: number, pitch: number) {
@@ -253,11 +267,17 @@ export class InputManager {
       if (pad.buttons[9]?.pressed) out.pausePressed = true;
     }
 
+    // Low-pass filter virtual stick + combined axes so flight feels silky smooth on Android touchscreens
+    const rawRoll = Math.max(-1, Math.min(1, roll));
+    const rawPitch = Math.max(-1, Math.min(1, pitch));
+    this.smoothRoll += (rawRoll - this.smoothRoll) * 0.24;
+    this.smoothPitch += (rawPitch - this.smoothPitch) * 0.24;
+
     const sign = this.invertPitch ? -1 : 1;
     // Apply user sensitivity smoothly across pitch/roll/yaw (default 0.65 = weighty, realistic jet handling)
     const sens = Math.max(0.35, Math.min(1.5, this.sensitivity));
-    out.pitch = Math.max(-1, Math.min(1, pitch * sign * sens));
-    out.roll = Math.max(-1, Math.min(1, roll * sens));
+    out.pitch = Math.max(-1, Math.min(1, this.smoothPitch * sign * sens));
+    out.roll = Math.max(-1, Math.min(1, this.smoothRoll * sens));
     out.yaw = Math.max(-1, Math.min(1, yaw * sens));
     out.throttleDelta = Math.max(-1, Math.min(1, out.throttleDelta));
 

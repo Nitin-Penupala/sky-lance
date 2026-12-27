@@ -264,6 +264,8 @@ export class PlayerJet {
     this.root.position.copyFrom(this.position);
     this.root.rotationQuaternion = this.rotation;
     this.root.computeWorldMatrix(true);
+    // Prime velocity forward along exact nose heading so frame 1 after cutscene never slips/drops!
+    this.velocity.copyFrom(this.getForward().scale(this.speed));
   }
 
   public update(
@@ -302,27 +304,27 @@ export class PlayerJet {
     // • Tight speed-dependent turn radius (slowing slightly makes dogfight turns razor-sharp)
     // • Crisp grip with subtle momentum curve — no unwanted 360° upside-down spin or mushy slip
     // -------------------------------------------------------------------------
-    const maxBank = 1.18; // ~68 degrees crisp fighter bank
+    const maxBank = 1.12; // ~64 degrees silky fighter bank
     const targetBank = -input.roll * maxBank;
-    const bankBlend = Math.abs(input.roll) > 0.04 ? 6.2 : 4.4; // slightly faster auto-level feel
+    const bankBlend = Math.abs(input.roll) > 0.04 ? 4.2 : 3.2; // silky buttery banking & auto-level
     const prevBank = this.flightBank;
     this.flightBank += (targetBank - this.flightBank) * Math.min(1, dt * bankBlend);
     this.rollRate = (this.flightBank - prevBank) / Math.max(0.001, dt);
 
     // Turning rate tightens naturally when flying slower (classic arcade dogfight sweet spot!)
-    const turnAgility = 1.25 - Math.min(0.45, Math.max(0, (this.speed - 120) / 360));
-    const bankTurnRate = -Math.sin(this.flightBank) * 1.18 * turnAgility;
-    const directYawRate = input.yaw * 0.72;
-    this.yawRate += (bankTurnRate + directYawRate - this.yawRate) * Math.min(1, dt * 8.0);
+    const turnAgility = 1.18 - Math.min(0.42, Math.max(0, (this.speed - 120) / 360));
+    const bankTurnRate = -Math.sin(this.flightBank) * 1.05 * turnAgility;
+    const directYawRate = input.yaw * 0.65;
+    this.yawRate += (bankTurnRate + directYawRate - this.yawRate) * Math.min(1, dt * 5.6);
     this.headingYaw += this.yawRate * dt;
 
-    // Pitch control: natural arcade response + smooth self-stabilization when stick released
-    const targetPitchRate = input.pitch * 1.08 * turnAgility;
-    this.pitchRate += (targetPitchRate - this.pitchRate) * Math.min(1, dt * 7.2);
+    // Pitch control: silky damped response + gentle horizon stabilization when stick released
+    const targetPitchRate = input.pitch * 0.92 * turnAgility;
+    this.pitchRate += (targetPitchRate - this.pitchRate) * Math.min(1, dt * 4.8);
     this.flightPitch += -this.pitchRate * dt;
     if (Math.abs(input.pitch) < 0.04) {
       // Gently level out pitch toward horizon when player releases stick
-      this.flightPitch += (0 - this.flightPitch) * Math.min(1, dt * 0.65);
+      this.flightPitch += (0 - this.flightPitch) * Math.min(1, dt * 0.72);
     }
     const maxPitch = 1.08; // ~62 degrees climb/dive clamp
     this.flightPitch = Math.max(-maxPitch, Math.min(maxPitch, this.flightPitch));

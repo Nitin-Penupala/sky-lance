@@ -224,9 +224,9 @@ export class CameraRig {
       desiredTarget = playerPos.add(this.lookAheadSmooth.scale(105)).add(up.scale(1.1));
     }
 
-    // Smooth spring follow (no jitter at high speed far from origin)
-    const posA = Math.min(1, realDt * 8.2);
-    const tgtA = Math.min(1, realDt * 11.5);
+    // Silky-smooth spring follow (zero micro-jitter even on mobile touchscreens!)
+    const posA = Math.min(1, realDt * 6.4);
+    const tgtA = Math.min(1, realDt * 8.8);
     this.posSmooth = Vector3.Lerp(this.posSmooth, desiredPos, posA);
     this.targetSmooth = Vector3.Lerp(this.targetSmooth, desiredTarget, tgtA);
 

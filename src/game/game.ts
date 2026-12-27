@@ -140,6 +140,8 @@ export class SkyLanceGame {
   private crashTimer = 0;
   private crashPos = Vector3.Zero();
   public defeatReason = '';
+  private spawnGraceTimer = 0;
+  private nextChapterTimer: number | null = null;
 
   private lockTargetId: string | null = null;
   private lockProgress = 0;
@@ -363,11 +365,16 @@ export class SkyLanceGame {
   }
 
   public startChapter(chapterId: number, playIntroCutscene = true) {
+    if (this.nextChapterTimer !== null) {
+      clearTimeout(this.nextChapterTimer);
+      this.nextChapterTimer = null;
+    }
     const ch = STORY_CHAPTERS[Math.max(0, Math.min(STORY_CHAPTERS.length - 1, chapterId - 1))];
     this.currentChapter = ch;
     this.storySave.currentChapter = ch.id;
     saveStorySave(this.storySave);
 
+    this.input.resetControls();
     this.audio.unlock();
     this.audio.musicCue = ch.musicCue;
     this.checkpointIdx = 0;
@@ -381,6 +388,7 @@ export class SkyLanceGame {
     this.lockTargetId = null;
     this.lockProgress = 0;
     this.killFeed = '';
+    this.spawnGraceTimer = 2.5;
 
     void this.streamer.ensureZoneLoaded(ch.zoneId);
     this.player.reset(new Vector3(...ch.spawnPos), ch.spawnYaw);
@@ -445,7 +453,15 @@ export class SkyLanceGame {
     }
     this.cutsceneActive = false;
     this.pipeline.setPhotoDof(false);
+    // Clear any stray held touch/key inputs from the cutscene & spawn cleanly at the chapter's safe entry point!
+    this.input.resetControls();
+    const ch = this.currentChapter;
+    this.player.reset(new Vector3(...ch.spawnPos), ch.spawnYaw);
     this.cameraRig.resetChase(this.player.position, this.player.getForward());
+    this.clearProjectiles();
+    this.spawnGraceTimer = 2.5;
+    this.timeScale = 1.0;
+    this.nearMissTimer = 0;
   }
 
   public triggerEndingCutscene() {
@@ -488,7 +504,9 @@ export class SkyLanceGame {
     if (id === 5) {
       this.triggerEndingCutscene();
     } else {
-      setTimeout(() => {
+      if (this.nextChapterTimer !== null) clearTimeout(this.nextChapterTimer);
+      this.nextChapterTimer = window.setTimeout(() => {
+        this.nextChapterTimer = null;
         if (this.phase === 'playing' && this.currentChapter.id === id) {
           this.startChapter(id + 1, true);
         }
@@ -818,7 +836,9 @@ export class SkyLanceGame {
         }
       } else {
         if (Vector3.Distance(b.mesh.position, this.player.position) < 12) {
-          this.player.hp = Math.max(0, this.player.hp - 5);
+          if (this.spawnGraceTimer <= 0 && !this.cutsceneActive) {
+            this.player.hp = Math.max(0, this.player.hp - 5);
+          }
           hit = true;
         }
       }
@@ -883,7 +903,9 @@ export class SkyLanceGame {
         }
       } else {
         if (Vector3.Distance(m.pos, this.player.position) < 16) {
-          this.player.hp = Math.max(0, this.player.hp - 28);
+          if (this.spawnGraceTimer <= 0 && !this.cutsceneActive) {
+            this.player.hp = Math.max(0, this.player.hp - 28);
+          }
           this.vfx.spawnExplosion(m.pos, 0.8);
           this.audio.playExplosion(15);
           exploded = true;
@@ -1165,7 +1187,7 @@ export class SkyLanceGame {
         }
       }
 
-      // Advance in-engine camera rail cutscene (with Photo Mode DoF + letterboxing)
+      // Advance in-engine camera rail cutscene (100% focus on hero jet & landmark — zero crashes/damage!)
       if (this.cutsceneActive) {
         this.cutsceneElapsed += realDt;
         const rail = this.cutsceneIsEnding ? ENDING_RAIL : this.currentChapter.cutscenePoints;
@@ -1177,13 +1199,29 @@ export class SkyLanceGame {
         this.camera.setTarget(target);
         this.camera.fov = 0.68;
 
+        // Place hero jet cinematically 42 m ahead along the camera rail (heroic framing, sharp DoF, zero crashes!)
+        if (!this.cutsceneIsEnding) {
+          const dir = target.subtract(pos).normalize();
+          const heroPos = pos.add(dir.scale(42)).add(new Vector3(0, -2.0, 0));
+          heroPos.y = Math.max(heroPos.y, getTerrainHeight(heroPos.x, heroPos.z) + 28);
+          const heroYaw = Math.atan2(dir.x, dir.z);
+          this.player.reset(heroPos, heroYaw);
+          this.player.rotation = Quaternion.RotationYawPitchRoll(heroYaw, -0.02, Math.sin(this.cutsceneElapsed * 0.7) * 0.14);
+          this.player.root.rotationQuaternion = this.player.rotation;
+          this.player.root.computeWorldMatrix(true);
+          // Dynamically keep hero jet tack-sharp while gently softening far canyon/horizon
+          const focusDist = Vector3.Distance(pos, heroPos);
+          this.pipeline.setPhotoDof(true, focusDist, 5.6);
+          this.vfx.update(realDt, 0.06, 0.55, this.player.abCones, this.player.vapourCone);
+        }
+        this.audio.update(realDt, false, 0.5, false, 165, 0, false, false, 0.25, 1.0, 0.2, 1.0, false, false);
+
         if (this.cutsceneIsEnding) {
-          const lineIdx = Math.min(ENDING_LINES.length - 1, Math.floor((this.cutsceneElapsed / 4.8)));
+          const lineIdx = Math.min(ENDING_LINES.length - 1, Math.floor(this.cutsceneElapsed / 4.8));
           if (lineIdx !== this.endingLineIdx) {
             this.endingLineIdx = lineIdx;
             this.showSubtitle(ENDING_LINES[lineIdx]);
           }
-          // Keep carrier gently hovering under lighting
           this.env.blendMood(
             { ...WORLD_ZONES.find((z) => z.id === 'sea')!.mood, stormLightning: true, fogColor: new Color3(0.28, 0.31, 0.39), fogDensity: 0.00018 },
             realDt,
@@ -1196,6 +1234,7 @@ export class SkyLanceGame {
       }
 
       if (isPlaying) {
+        if (this.spawnGraceTimer > 0) this.spawnGraceTimer = Math.max(0, this.spawnGraceTimer - realDt);
         if (this.botMode) this.runCanyonBot();
         this.missionTime += dt;
         this.cannonCooldown = Math.max(0, this.cannonCooldown - dt);
@@ -1203,7 +1242,7 @@ export class SkyLanceGame {
         if (this.killFeedTimer <= 0) this.killFeed = '';
 
         const crashInfo = this.player.update(dt, input, this.settings.cameraMode);
-        if (crashInfo.crashed) {
+        if (crashInfo.crashed && this.spawnGraceTimer <= 0) {
           this.crashActive = true;
           this.crashTimer = 1.65;
           this.crashPos.copyFrom(crashInfo.crashPos);
