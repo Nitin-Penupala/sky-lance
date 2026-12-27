@@ -88,10 +88,10 @@ export class WorldStreamer {
     const ctx = dt.getContext() as CanvasRenderingContext2D;
     ctx.clearRect(0, 0, sz, sz);
     const g = ctx.createRadialGradient(128, 128, 10, 128, 128, 126);
-    g.addColorStop(0.0, 'rgba(48, 56, 72, 0.78)');
-    g.addColorStop(0.45, 'rgba(34, 42, 56, 0.48)');
-    g.addColorStop(0.78, 'rgba(26, 32, 44, 0.14)');
-    g.addColorStop(1.0, 'rgba(20, 24, 34, 0.0)');
+    g.addColorStop(0.0, 'rgba(118, 134, 162, 0.34)');
+    g.addColorStop(0.45, 'rgba(98, 114, 144, 0.20)');
+    g.addColorStop(0.78, 'rgba(84, 98, 126, 0.06)');
+    g.addColorStop(1.0, 'rgba(72, 86, 112, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, sz, sz);
     dt.hasAlpha = true;
@@ -100,22 +100,22 @@ export class WorldStreamer {
     const stormMat = new StandardMaterial('stormWallMat', this.scene);
     stormMat.diffuseTexture = dt;
     stormMat.opacityTexture = dt;
-    stormMat.emissiveColor = new Color3(0.11, 0.14, 0.21);
+    stormMat.emissiveColor = new Color3(0.36, 0.42, 0.52);
     stormMat.diffuseColor = Color3.White();
     stormMat.disableLighting = true;
     stormMat.disableDepthWrite = true;
     stormMat.backFaceCulling = false;
 
-    // Towering cumulonimbus stormwall anvil kept strictly in northern storm sector (no horizon seam over Solara Bay!)
+    // Atmospheric slate-blue distant cumulonimbus bank in northern storm sector (no black smudge over horizon!)
     let seed = 9182;
     const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
-    for (let i = 0; i < 18; i++) {
-      const w = 680 + rnd() * 580;
-      const h = 380 + rnd() * 320;
+    for (let i = 0; i < 14; i++) {
+      const w = 680 + rnd() * 560;
+      const h = 340 + rnd() * 260;
       const card = MeshBuilder.CreatePlane(`storm_cloud_${i}`, { width: w, height: h }, this.scene);
       card.parent = chunk.root;
       card.billboardMode = Mesh.BILLBOARDMODE_Y;
-      card.position.set(-1500 + rnd() * 3000, 250 + rnd() * 290, 3180 + rnd() * 980);
+      card.position.set(-1650 + rnd() * 3300, 390 + rnd() * 280, 3450 + rnd() * 980);
       card.material = stormMat;
       card.isPickable = false;
     }

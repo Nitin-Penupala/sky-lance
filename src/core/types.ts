@@ -68,8 +68,11 @@ export interface HudSnapshot {
   repairing: boolean;
   ammo: number;
   maxAmmo: number;
+  ammoReloading: boolean;
+  ammoReloadProgress: number; // 0..1
   missiles: number;
   maxMissiles: number;
+  missileReloadProgress: number; // 0..1 progress toward next missile
   flares: number;
   maxFlares: number;
   flareCooldown: number;

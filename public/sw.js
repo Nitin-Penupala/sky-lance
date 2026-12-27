@@ -1,5 +1,5 @@
-const CACHE_NAME = 'sky-lance-v1';
-const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE_NAME = 'sky-lance-v2';
+const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './wasm/meshopt_decoder.js'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

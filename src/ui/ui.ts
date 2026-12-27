@@ -55,6 +55,7 @@ export class UIController {
   private mMslBtn: HTMLElement | null = null;
   private mMslCnt: HTMLElement | null = null;
   private mMslFill: HTMLElement | null = null;
+  private mGunBtn: HTMLElement | null = null;
   private mAmmoCnt: HTMLElement | null = null;
   private mAmmoFill: HTMLElement | null = null;
   private mFlrBtn: HTMLElement | null = null;
@@ -347,8 +348,8 @@ export class UIController {
           <div class="hp-bar-wrap"><div class="hp-bar-fill" id="hud-hp-fill" style="width:100%;"></div></div>
         </div>
         <div class="weapon-rack">
-          <div class="weapon-box"><div class="tele-label">CAN</div><div class="weapon-val" id="hud-ammo">600</div></div>
-          <div class="weapon-box"><div class="tele-label">MSL</div><div class="weapon-val" id="hud-msl">8</div></div>
+          <div class="weapon-box"><div class="tele-label">CAN</div><div class="weapon-val" id="hud-ammo">60</div></div>
+          <div class="weapon-box"><div class="tele-label">MSL</div><div class="weapon-val" id="hud-msl">2</div></div>
           <div class="weapon-box"><div class="tele-label">FLR</div><div class="weapon-val" id="hud-flr">16</div></div>
         </div>
       </div>
@@ -498,14 +499,14 @@ export class UIController {
         <button class="m-wbtn m-msl" id="t-msl" aria-label="Missile">
           <div class="m-wbtn-bar" id="m-msl-fill" style="height:100%;"></div>
           <span class="m-wbtn-tag">MSL</span>
-          <span class="m-wbtn-num" id="m-msl-cnt">8</span>
+          <span class="m-wbtn-num" id="m-msl-cnt">2</span>
         </button>
         <button class="m-wbtn m-gun" id="t-fire" aria-label="Cannon">
           <div class="m-wbtn-bar gun" id="m-ammo-fill" style="height:100%;"></div>
           <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
             <path d="M12 2L14 9H10L12 2ZM4 11H20V13H4V11ZM6 15H18V17H6V15ZM8 19H16V21H8V19Z"/>
           </svg>
-          <span class="m-wbtn-num" id="m-ammo-cnt">600</span>
+          <span class="m-wbtn-num" id="m-ammo-cnt">60</span>
         </button>
       </div>
     `;
@@ -518,6 +519,7 @@ export class UIController {
     this.mMslBtn = this.touchEl.querySelector('#t-msl');
     this.mMslCnt = this.touchEl.querySelector('#m-msl-cnt');
     this.mMslFill = this.touchEl.querySelector('#m-msl-fill');
+    this.mGunBtn = this.touchEl.querySelector('#t-fire');
     this.mAmmoCnt = this.touchEl.querySelector('#m-ammo-cnt');
     this.mAmmoFill = this.touchEl.querySelector('#m-ammo-fill');
     this.mFlrBtn = this.touchEl.querySelector('#t-flr');
@@ -1021,11 +1023,15 @@ export class UIController {
         this.mHpFill.style.transform = `scaleX(${Math.max(0, Math.min(1, h.hp / h.maxHp)).toFixed(3)})`;
         this.mHpFill.classList.toggle('low', h.hp < 35);
       }
-      if (this.mMslCnt) this.mMslCnt.textContent = String(h.missiles);
-      if (this.mMslFill) this.mMslFill.style.transform = `scaleY(${(h.missiles / h.maxMissiles).toFixed(3)})`;
-      if (this.mMslBtn) this.mMslBtn.classList.toggle('locked', h.locked);
-      if (this.mAmmoCnt) this.mAmmoCnt.textContent = String(h.ammo);
-      if (this.mAmmoFill) this.mAmmoFill.style.transform = `scaleY(${(h.ammo / h.maxAmmo).toFixed(3)})`;
+      if (this.mMslCnt) this.mMslCnt.textContent = h.missiles > 0 ? String(h.missiles) : `${Math.round(h.missileReloadProgress * 100)}%`;
+      if (this.mMslFill) this.mMslFill.style.transform = `scaleY(${(h.missiles < h.maxMissiles ? h.missileReloadProgress : 1).toFixed(3)})`;
+      if (this.mMslBtn) {
+        this.mMslBtn.classList.toggle('locked', h.locked && h.missiles > 0);
+        this.mMslBtn.classList.toggle('reloading', h.missiles === 0);
+      }
+      if (this.mAmmoCnt) this.mAmmoCnt.textContent = h.ammoReloading ? 'RLD' : String(h.ammo);
+      if (this.mAmmoFill) this.mAmmoFill.style.transform = `scaleY(${h.ammoReloadProgress.toFixed(3)})`;
+      if (this.mGunBtn) this.mGunBtn.classList.toggle('reloading', h.ammoReloading);
       if (this.mFlrCnt) this.mFlrCnt.textContent = String(h.flares);
       if (this.mFlrBtn) this.mFlrBtn.classList.toggle('alert', h.missileWarning);
       if (this.mObjTxt) this.mObjTxt.textContent = h.subtitleText || h.missionStage || h.chapterObjective;
@@ -1074,8 +1080,8 @@ export class UIController {
       if (this.dAlt) this.dAlt.textContent = String(h.altitudeM);
       if (this.dG) this.dG.textContent = `${h.gForce.toFixed(1)} G`;
       if (this.dHpTxt) this.dHpTxt.textContent = `${h.hp}%`;
-      if (this.dAmmo) this.dAmmo.textContent = String(h.ammo);
-      if (this.dMsl) this.dMsl.textContent = String(h.missiles);
+      if (this.dAmmo) this.dAmmo.textContent = h.ammoReloading ? `RLD ${Math.round(h.ammoReloadProgress * 100)}%` : `${h.ammo}/${h.maxAmmo}`;
+      if (this.dMsl) this.dMsl.textContent = h.missiles < h.maxMissiles ? `${h.missiles}/${h.maxMissiles} (${Math.round(h.missileReloadProgress * 100)}%)` : `${h.missiles}/${h.maxMissiles}`;
       if (this.dFlr) this.dFlr.textContent = String(h.flares);
       if (this.dKill) this.dKill.textContent = h.killFeed;
       if (this.dThrFill) this.dThrFill.style.height = `${Math.min(100, (h.throttle / 1.32) * 100)}%`;

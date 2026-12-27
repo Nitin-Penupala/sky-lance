@@ -1290,13 +1290,18 @@ export class SkyLanceGame {
           this.lastActionTime = this.elapsed;
         }
 
-        // Fire cannon
-        if (input.fireCannon && this.player.ammo > 0 && this.cannonCooldown <= 0) {
+        // Fire cannon (60-round magazine — triggers 2.6 s reload on empty)
+        if (input.fireCannon && !this.player.ammoReloading && this.player.ammo > 0 && this.cannonCooldown <= 0) {
           const fwd = this.player.getForward();
           const right = this.player.getRight();
           this.spawnBullet(this.player.position.add(fwd.scale(10)).add(right.scale(1.6)), fwd, true);
           this.player.ammo--;
-          this.cannonCooldown = 0.075;
+          this.player.ammoIdleTimer = 0;
+          if (this.player.ammo <= 0) {
+            this.player.ammoReloading = true;
+            this.player.ammoReloadTimer = 0;
+          }
+          this.cannonCooldown = 0.085;
           this.cameraRig.addShake(0.11, 28);
           this.lastActionTime = this.elapsed;
           this.audio.playCannonShot();
@@ -1535,8 +1540,11 @@ export class SkyLanceGame {
           repairing: distCarrier < 420 && this.player.position.y < 190,
           ammo: this.player.ammo,
           maxAmmo: this.player.maxAmmo,
+          ammoReloading: this.player.ammoReloading,
+          ammoReloadProgress: this.player.ammoReloading ? Math.min(1, this.player.ammoReloadTimer / this.player.ammoReloadSec) : this.player.ammo / this.player.maxAmmo,
           missiles: this.player.missiles,
           maxMissiles: this.player.maxMissiles,
+          missileReloadProgress: this.player.missiles < this.player.maxMissiles ? Math.min(1, this.player.missileRegenTimer / this.player.missileRegenSec) : 1,
           flares: this.player.flares,
           maxFlares: this.player.maxFlares,
           flareCooldown: this.player.flareCooldown,

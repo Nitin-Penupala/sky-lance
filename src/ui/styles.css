@@ -1010,6 +1010,15 @@ html, body {
   box-shadow: 0 0 18px rgba(255, 71, 54, 0.75);
 }
 
+.m-wbtn.reloading {
+  opacity: 0.78;
+  border-color: rgba(240, 184, 107, 0.75);
+}
+
+.m-wbtn.reloading .m-wbtn-bar {
+  background: rgba(240, 184, 107, 0.34);
+}
+
 .m-flr {
   right: 6px;
   bottom: 92px;

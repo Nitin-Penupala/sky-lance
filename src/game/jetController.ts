@@ -42,10 +42,16 @@ export class PlayerJet {
 
   public hp = 100;
   public maxHp = 100;
-  public ammo = 600;
-  public maxAmmo = 600;
-  public missiles = 8;
-  public maxMissiles = 8;
+  public ammo = 60;
+  public maxAmmo = 60;
+  public ammoReloading = false;
+  public ammoReloadTimer = 0;
+  public readonly ammoReloadSec = 2.6;
+  public ammoIdleTimer = 0;
+  public missiles = 2;
+  public maxMissiles = 2;
+  public missileRegenTimer = 0;
+  public readonly missileRegenSec = 4.5;
   public flares = 16;
   public maxFlares = 16;
   public flareCooldown = 0;
@@ -254,7 +260,11 @@ export class PlayerJet {
     this.stalling = false;
     this.hp = this.maxHp;
     this.ammo = this.maxAmmo;
+    this.ammoReloading = false;
+    this.ammoReloadTimer = 0;
+    this.ammoIdleTimer = 0;
     this.missiles = this.maxMissiles;
+    this.missileRegenTimer = 0;
     this.flares = this.maxFlares;
     this.flareCooldown = 0;
     this.pitchRate = 0;
@@ -286,6 +296,37 @@ export class PlayerJet {
     if (input.toggleGear) this.gearDown = !this.gearDown;
     if (input.toggleCanopy) this.canopyOpen = !this.canopyOpen;
     this.flareCooldown = Math.max(0, this.flareCooldown - dt);
+
+    // 2-missile auto-regeneration cooldown (1 missile every 4.5 s up to max 2)
+    if (this.missiles < this.maxMissiles) {
+      this.missileRegenTimer += dt;
+      if (this.missileRegenTimer >= this.missileRegenSec) {
+        this.missileRegenTimer -= this.missileRegenSec;
+        this.missiles = Math.min(this.maxMissiles, this.missiles + 1);
+      }
+    } else {
+      this.missileRegenTimer = 0;
+    }
+
+    // Cannon 60-round magazine reload (instant on empty, or smart tactical reload after 2.0 s idle)
+    if (this.ammoReloading) {
+      this.ammoReloadTimer += dt;
+      if (this.ammoReloadTimer >= this.ammoReloadSec) {
+        this.ammo = this.maxAmmo;
+        this.ammoReloading = false;
+        this.ammoReloadTimer = 0;
+        this.ammoIdleTimer = 0;
+      }
+    } else if (this.ammo < this.maxAmmo && !input.fireCannon) {
+      this.ammoIdleTimer += dt;
+      if (this.ammoIdleTimer >= 2.0) {
+        this.ammoReloading = true;
+        this.ammoReloadTimer = 0;
+        this.ammoIdleTimer = 0;
+      }
+    } else if (input.fireCannon) {
+      this.ammoIdleTimer = 0;
+    }
 
     // Smooth throttle ramp or direct slider target (Metalstorm-style right-thumb drag rail!)
     const maxThr = input.afterburner ? 1.32 : 1.0;

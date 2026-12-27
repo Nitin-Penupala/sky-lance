@@ -2,6 +2,7 @@ import {
   AbstractMesh,
   Color3,
   MeshBuilder,
+  MeshoptCompression,
   PBRMaterial,
   Scene,
   SceneLoader,
@@ -10,6 +11,13 @@ import {
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { ASSET_MANIFEST, AssetManifestEntry } from './manifest';
+
+// Bundle MIT Meshopt WASM decoder locally so ALL GLBs load 100% offline in Android APK (no preview.babylonjs.com CDN!)
+MeshoptCompression.Configuration = {
+  decoder: {
+    url: './wasm/meshopt_decoder.js',
+  },
+};
 
 export interface LoadedModel {
   root: TransformNode;
