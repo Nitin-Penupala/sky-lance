@@ -74,6 +74,7 @@ interface ActiveMissile {
   targetId: string | null;
   age: number;
   maxAge: number;
+  streak: ReturnType<VfxManager['attachMissileStreak']>;
 }
 
 export interface SkyLanceHooks {
@@ -111,6 +112,7 @@ export class SkyLanceGame {
 
   private bullets: Bullet[] = [];
   private missiles: ActiveMissile[] = [];
+  private missileWingSide = 1;
   private missileTemplateRoot: Mesh | null = null;
   private tracerMatPlayer!: StandardMaterial;
   private tracerMatEnemy!: StandardMaterial;
@@ -534,7 +536,10 @@ export class SkyLanceGame {
   private clearProjectiles() {
     for (const b of this.bullets) b.mesh.dispose();
     this.bullets = [];
-    for (const m of this.missiles) m.mesh.dispose();
+    for (const m of this.missiles) {
+      this.vfx.detachMissileStreak(m.streak, m.pos);
+      m.mesh.dispose();
+    }
     this.missiles = [];
   }
 
@@ -939,6 +944,7 @@ export class SkyLanceGame {
     }
     mesh.position.copyFrom(origin);
     mesh.rotationQuaternion = Quaternion.FromLookDirectionLH(dir, Vector3.Up());
+    const streak = this.vfx.attachMissileStreak(mesh, fromPlayer);
     this.missiles.push({
       mesh,
       pos: origin.clone(),
@@ -949,6 +955,7 @@ export class SkyLanceGame {
       targetId,
       age: 0,
       maxAge: 8.5,
+      streak,
     });
     this.audio.playMissileLaunch();
   }
@@ -1026,6 +1033,8 @@ export class SkyLanceGame {
       m.pos.addInPlace(m.vel.scale(dt));
       m.mesh.position.copyFrom(m.pos);
       m.mesh.rotationQuaternion = Quaternion.FromLookDirectionLH(m.dir, Vector3.Up());
+      const flk = 0.85 + Math.random() * 0.35;
+      m.streak.flame.scaling.set(0.95, flk, 0.95);
 
       let exploded = false;
       if (m.fromPlayer) {
@@ -1063,6 +1072,7 @@ export class SkyLanceGame {
       }
 
       if (exploded) {
+        this.vfx.detachMissileStreak(m.streak, m.pos);
         m.mesh.dispose();
         this.missiles.splice(i, 1);
       }
@@ -1455,11 +1465,14 @@ export class SkyLanceGame {
           if (this.tutorialStep === 3) { this.tutorialStep = 4; this.tutorialTimer = 0; }
         }
 
-        // Fire homing missile
+        // Fire homing missile (alternates left/right under-wing launch rails for dramatic streaks!)
         if (input.fireMissile && this.player.missiles > 0) {
           const fwd = this.player.getForward();
+          const right = this.player.getRight();
+          const railOffset = right.scale(this.missileWingSide * 2.6).add(new Vector3(0, -0.75, 0));
+          this.missileWingSide = -this.missileWingSide;
           this.spawnMissile(
-            this.player.position.add(fwd.scale(8)),
+            this.player.position.add(fwd.scale(6)).add(railOffset),
             fwd,
             true,
             this.lockProgress >= 0.7 ? this.lockTargetId : null

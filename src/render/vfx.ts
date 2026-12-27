@@ -74,6 +74,7 @@ export class VfxManager {
   private flareMat: StandardMaterial;
 
   private explosions: Array<{ ps: ParticleSystem; age: number; maxAge: number }> = [];
+  private fadingTrails: Array<{ ps: ParticleSystem; emitter: Mesh; age: number; maxAge: number }> = [];
   private activeFlares: Array<{ mesh: Mesh; vel: Vector3; age: number; life: number }> = [];
   private debris: Array<{ mesh: Mesh; vel: Vector3; rotVel: Vector3; age: number; life: number }> = [];
   private debrisMat: StandardMaterial;
@@ -242,6 +243,66 @@ export class VfxManager {
     return ps;
   }
 
+  /**
+   * Attaches a bright rocket exhaust core streak + lingering billowing smoke trail to a missile.
+   */
+  public attachMissileStreak(missileMesh: Mesh, fromPlayer: boolean): { flame: Mesh; smoke: ParticleSystem; emitter: Mesh } {
+    // 1. Bright elongated additive exhaust flame core
+    const flame = MeshBuilder.CreateCylinder(
+      `msl_flame_${performance.now()}`,
+      { diameterTop: 0.08, diameterBottom: 0.92, height: 11.5, tessellation: 10, cap: Mesh.NO_CAP },
+      this.scene
+    );
+    flame.parent = missileMesh;
+    flame.rotation.x = -Math.PI / 2;
+    flame.position.set(0, 0, -6.2);
+    const fMat = this.abMat.clone(`mslFlameMat_${performance.now()}`);
+    fMat.alpha = 0.96;
+    fMat.alphaMode = 2; // ALPHA_ADD
+    fMat.emissiveColor = fromPlayer ? new Color3(2.8, 2.0, 0.95) : new Color3(2.8, 0.95, 0.45);
+    flame.material = fMat;
+    flame.isPickable = false;
+
+    // 2. Persistent world-space billowing white/silver smoke trail (lingers dramatically after launch & impact!)
+    const emitter = MeshBuilder.CreateBox(`msl_em_${performance.now()}`, { size: 0.1 }, this.scene);
+    emitter.parent = missileMesh;
+    emitter.position.set(0, 0, -2.0);
+    emitter.isVisible = false;
+    emitter.isPickable = false;
+
+    const smoke = new ParticleSystem(`msl_smoke_${performance.now()}`, 320, this.scene);
+    smoke.particleTexture = this.smokeTex;
+    smoke.emitter = emitter;
+    smoke.minEmitBox = new Vector3(-0.35, -0.35, -0.35);
+    smoke.maxEmitBox = new Vector3(0.35, 0.35, 0.35);
+    smoke.color1 = fromPlayer ? new Color4(1.0, 0.97, 0.92, 0.85) : new Color4(0.95, 0.72, 0.62, 0.8);
+    smoke.color2 = fromPlayer ? new Color4(0.88, 0.88, 0.92, 0.56) : new Color4(0.68, 0.58, 0.58, 0.52);
+    smoke.colorDead = new Color4(0.82, 0.82, 0.84, 0.0);
+    smoke.minSize = 0.75;
+    smoke.maxSize = 4.8;
+    smoke.minLifeTime = 1.8;
+    smoke.maxLifeTime = 3.4;
+    smoke.emitRate = 180;
+    smoke.gravity = new Vector3(0, 0.6, 0);
+    smoke.minEmitPower = 1;
+    smoke.maxEmitPower = 5;
+    smoke.start();
+
+    return { flame, smoke, emitter };
+  }
+
+  /**
+   * Stops emitting new smoke and lets the missile streak fade naturally in the sky after detonation.
+   */
+  public detachMissileStreak(streak: { flame: Mesh; smoke: ParticleSystem; emitter: Mesh }, lastPos: Vector3) {
+    streak.flame.material?.dispose();
+    streak.flame.dispose();
+    streak.emitter.setParent(null);
+    streak.emitter.position.copyFrom(lastPos);
+    streak.smoke.stop();
+    this.fadingTrails.push({ ps: streak.smoke, emitter: streak.emitter, age: 0, maxAge: 3.3 });
+  }
+
   public spawnExplosion(position: Vector3, scale = 1.0) {
     const ps = new ParticleSystem(`explosion_${performance.now()}`, Math.round(180 * scale), this.scene);
     ps.particleTexture = this.sparkTex;
@@ -376,6 +437,16 @@ export class VfxManager {
       if (e.age >= e.maxAge) {
         e.ps.dispose();
         this.explosions.splice(i, 1);
+      }
+    }
+
+    for (let i = this.fadingTrails.length - 1; i >= 0; i--) {
+      const t = this.fadingTrails[i];
+      t.age += dt;
+      if (t.age >= t.maxAge) {
+        t.ps.dispose();
+        t.emitter.dispose();
+        this.fadingTrails.splice(i, 1);
       }
     }
 
