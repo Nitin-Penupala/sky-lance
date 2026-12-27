@@ -7,6 +7,42 @@
 export const WORLD_SIZE = 9200;
 export const WORLD_HALF = WORLD_SIZE / 2;
 
+// Terrain splatting layer weights — sampled per-vertex for industry-standard material blending
+export interface TerrainSplatWeights {
+  rock: number;    // 0..1 — exposed sandstone/cliff
+  scree: number;   // 0..1 — talus at cliff base
+  scrub: number;   // 0..1 — arid shrub in sheltered flats
+  shore: number;   // 0..1 — wet coastal sand
+  plateau: number; // 0..1 — high mesa cap rock
+}
+
+/**
+ * Compute per-vertex splatting weights for terrain material blending.
+ * Used by the terrain shader to blend rock/scree/scrub/shore/plateau layers
+ * without expensive texture atlases — keeps draw calls flat while looking photographic.
+ */
+export function computeSplatWeights(x: number, z: number, y: number, slope: number): TerrainSplatWeights {
+  const strataBand = Math.sin(y * 0.095 + fbm(x * 0.0011, z * 0.0011, 2) * 2.6) * 0.5 + 0.5;
+  const scrubPatch = fbm(x * 0.003, z * 0.003, 2);
+
+  // Rock dominates on steep slopes and high plateaus
+  const rock = Math.min(1, slope * 1.6 + (strataBand > 0.7 ? 0.3 : 0));
+
+  // Scree at the transition zone between cliff and flat
+  const scree = smoothstep(0.08, 0.20, slope) * (1 - smoothstep(0.24, 0.40, slope));
+
+  // Scrub in sheltered low-slope flats
+  const scrub = smoothstep(0.56, 0.76, scrubPatch) * smoothstep(20, 60, y) * (1 - smoothstep(0.08, 0.25, slope));
+
+  // Shore where elevation is near sea level
+  const shore = 1 - smoothstep(-2, 16, y);
+
+  // Plateau cap rock on high flat mesas
+  const plateau = smoothstep(115, 220, y) * (1 - smoothstep(0.15, 0.4, slope));
+
+  return { rock, scree, scrub, shore, plateau };
+}
+
 export function canyonCenterX(z: number): number {
   return 310 * Math.sin(z * 0.00135) + 125 * Math.sin(z * 0.0029 + 0.6);
 }

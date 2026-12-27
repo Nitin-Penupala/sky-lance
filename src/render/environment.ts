@@ -23,7 +23,7 @@ import {
 import { HDRI_ASSET } from '../assets/manifest';
 import { QualityPresetConfig } from '../core/types';
 import type { ZoneMood } from '../game/worldZones';
-import { WORLD_HALF, WORLD_SIZE, fbm, getTerrainHeight, getTerrainNormal, smoothstep } from './terrainData';
+import { WORLD_HALF, WORLD_SIZE, fbm, getTerrainHeight, getTerrainNormal, smoothstep, computeSplatWeights } from './terrainData';
 
 export interface WorldEnvironment {
   sunLight: DirectionalLight;
@@ -35,6 +35,7 @@ export interface WorldEnvironment {
   ocean: Mesh;
   cloudsRoot: TransformNode;
   cloudMeshes: Mesh[];
+  volumeClouds: Mesh | null;
   shadowGenerator: CascadedShadowGenerator | null;
   skyMesh: Mesh;
   update: (time: number, camPos: Vector3, playerAlt: number) => void;
@@ -180,10 +181,18 @@ function buildTerrainMesh(scene: Scene, subdivisions: number): Mesh {
 
       // Subtle micro variation so large faces never read flat
       const macroVar = 0.9 + fbm(x * 0.0018, z * 0.0018, 2) * 0.2;
+
+      // ---- Industry-standard terrain splatting weights (stored in vertex colors alpha channel + extra via modified RGB) ----
+      const splat = computeSplatWeights(x, z, y, slope);
+      // Pack splat weights into the color's alpha channel as a combined "material index" hint,
+      // and bake dominant layer brightness into the RGB tint so PBR material can lerp per-layer properties.
+      const dominantWeight = Math.max(splat.rock, splat.scree, splat.scrub, splat.shore, splat.plateau);
+      const splatAlpha = Math.min(1, dominantWeight * 1.3); // emphasize dominant layer
+
       colors[cIdx] = Math.min(1, col[0] * macroVar);
       colors[cIdx + 1] = Math.min(1, col[1] * macroVar);
       colors[cIdx + 2] = Math.min(1, col[2] * macroVar);
-      colors[cIdx + 3] = 1;
+      colors[cIdx + 3] = splatAlpha;
       cIdx += 4;
     }
   }
@@ -342,11 +351,17 @@ function registerOceanShaders() {
 
       // Soft whitecap crest foam on higher swells & near coastline
       float foam = smoothstep(0.54, 1.10, vWave + r2 * 0.48) * 0.28 + smoothstep(-810.0, -690.0, vWorldPos.z) * r3 * 0.18;
-      col = mix(col, vec3(0.84, 0.87, 0.89), clamp(foam, 0.0, 0.42));
+      col = mix(col, vec3(0.9, 0.93, 0.95), clamp(foam, 0.0, 0.5));
+
+      // Carrier wake foam strip — additive whitewater trail behind CVN-65
+      float wakeDist = abs(vWorldPos.z - (-1850.0 + 390.0));
+      float wakeX = smoothstep(-35.0, 35.0, vWorldPos.x - 0.0);
+      float wake = smoothstep(60.0, 10.0, wakeDist) * wakeX * 0.35;
+      col = mix(col, vec3(0.88, 0.92, 0.96), wake);
 
       // Aerial perspective fade into warm sunrise horizon haze
       float dist = length(uCamPos - vWorldPos);
-      float fogF = clamp(1.0 - exp(-pow(dist * 0.000175, 1.35)), 0.0, 0.92);
+      float fogF = clamp(1.0 - exp(-pow(dist * 0.000175, 1.35)), 0.0, 0.95);
       col = mix(col, uHorizonColor, fogF);
 
       // Subtle filmic gamma prep (pipeline applies ACES)
@@ -524,11 +539,16 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
         float belt = exp(-abs(h - 0.015) * 9.5);
         sky = mix(sky, mix(uSunColor, uHorizonColor, 0.45), belt * (0.48 - uStormMix * 0.35));
 
-        // Crisp Mie solar glow & tight solar disc
+        // Crisp Mie solar glow & tight solar disc — softened halo to kill horizon seam
         float sDot = max(dot(d, normalize(uSunFrom)), 0.0);
-        float mieHalo = pow(sDot, 14.0) * 0.42 + pow(sDot, 160.0) * 0.95;
-        float sunCore = smoothstep(0.9985, 0.9996, sDot) * 2.2;
+        float mieHalo = pow(sDot, 12.0) * 0.35 + pow(sDot, 200.0) * 0.9;
+        float sunCore = smoothstep(0.9988, 0.9997, sDot) * 2.0;
         sky += uSunColor * (mieHalo + sunCore) * (1.0 - uStormMix * 0.85);
+
+        // Anti-seam: gentle wrap-around tint so HDRI horizon never shows a hard split
+        float seamKill = 1.0 - abs(d.x); // strongest at east/west horizon edges
+        vec3 seamTint = mix(uHorizonColor, uZenithColor, 0.35) * seamKill * 0.15 * (1.0 - uStormMix);
+        sky += seamTint;
 
         // Subtle high-altitude cirrus wisp streaks above horizon
         float wisp = sin(d.x * 22.0 + d.z * 9.0) * cos(d.z * 16.0 - d.x * 11.0);
@@ -630,6 +650,117 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
   const clouds = buildClouds(scene, preset.cloudLayers);
   const cloudMeshes = clouds.meshes;
 
+  // Volumetric raymarched cloud shell (desktop High/Ultra; billboard clouds on mobile)
+  const volumeClouds = !isMobileEnv && (preset.id === 'High' || preset.id === 'Ultra')
+    ? buildVolumetricClouds(scene)
+    : null;
+
+  // Volumetric raymarched cloud layer (industry-standard altitude-based cumulus)
+  function buildVolumetricClouds(scene: Scene): Mesh {
+    if (!Effect.ShadersStore['skyLanceCloudVertexShader']) {
+      Effect.ShadersStore['skyLanceCloudVertexShader'] = `
+        precision highp float;
+        attribute vec3 position;
+        uniform mat4 worldViewProjection;
+        varying vec3 vWorldPos;
+        void main(void) {
+          vWorldPos = (world * vec4(position, 1.0)).xyz;
+          gl_Position = worldViewProjection * vec4(position, 1.0);
+        }
+      `;
+      Effect.ShadersStore['skyLanceCloudFragmentShader'] = `
+        precision highp float;
+        varying vec3 vWorldPos;
+        uniform vec3 uCamPos;
+        uniform float uTime;
+        uniform vec3 uCloudColor;
+        uniform float uCloudDensity;
+        uniform float uCloudCoverage;
+
+        float hash(vec3 p) {
+          p = fract(p * vec3(127.1, 311.7, 74.7));
+          p += dot(p, p.yzx + 19.19);
+          return fract((p.x + p.y) * p.z);
+        }
+
+        float noise(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x),
+                         mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+                         mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+        }
+
+        float fbmCloud(vec3 p) {
+          float v = 0.0;
+          float a = 0.5;
+          vec3 shift = vec3(100.0);
+          for (int i = 0; i < 5; ++i) {
+            v += a * noise(p);
+            shift *= 1.92;
+            a *= 0.53;
+            p = p * shift.xyz + shift;
+          }
+          return v;
+        }
+
+        float raymarchCloud(vec3 ro, vec3 rd, out vec3 col) {
+          const int steps = 40;
+          const float stepSize = 60.0;
+          const float cloudTop = 1200.0;
+          const float cloudBottom = 400.0;
+          float t = 0.0;
+          col = vec3(0);
+          float densitySum = 0.0;
+          for (int i = 0; i < steps; ++i) {
+            vec3 p = ro + rd * t;
+            if (p.y < cloudBottom || p.y > cloudTop) break;
+            float d = fbmCloud(p * 0.0015 + vec3(uTime * 0.005));
+            float dens = smoothstep(uCloudCoverage - 0.1, uCloudCoverage + 0.3, d);
+            dens *= uCloudDensity;
+            float alpha = dens * stepSize * 0.0015;
+            col = mix(col, uCloudColor, alpha * (1.0 - densitySum));
+            densitySum += alpha * (1.0 - densitySum);
+            if (densitySum > 0.98) break;
+            t += stepSize;
+          }
+          return densitySum;
+        }
+
+        void main(void) {
+          vec3 dir = normalize(vWorldPos - uCamPos);
+          vec3 col;
+          float dens = raymarchCloud(uCamPos, dir, col);
+          // Sky light absorption through cloud thickness
+          vec3 sky = mix(uCloudColor * 0.4, vec3(0.14, 0.28, 0.49), 1.0 - dens);
+          gl_FragColor = vec4(mix(sky, col, dens), dens * 0.85);
+        }
+      `;
+    }
+
+    const mesh = MeshBuilder.CreateBox('volumetric_clouds', { size: 40000 }, scene);
+    mesh.position.y = 800;
+    const mat = new ShaderMaterial('cloudVolumeShader', scene, {
+      vertex: 'skyLanceCloud',
+      fragment: 'skyLanceCloud',
+    }, {
+      attributes: ['position'],
+      uniforms: ['worldViewProjection', 'uCamPos', 'uTime', 'uCloudColor', 'uCloudDensity', 'uCloudCoverage'],
+    });
+    mat.setVector3('uCloudColor', new Vector3(0.95, 0.92, 0.88));
+    mat.setFloat('uCloudDensity', 0.45);
+    mat.setFloat('uCloudCoverage', 0.55);
+    mat.backFaceCulling = false;
+    mat.disableDepthWrite = true;
+    mat.fogEnabled = false;
+    mesh.material = mat;
+    mesh.infiniteDistance = true;
+    mesh.isPickable = false;
+    return mesh;
+  }
+
   const update = (time: number, camPos: Vector3, playerAlt: number) => {
     oceanMat.setFloat('uTime', time);
     oceanMat.setVector3('uCamPos', camPos);
@@ -646,6 +777,17 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
       } else if (c.visibility !== 1.0) {
         c.visibility = 1.0;
       }
+    }
+
+    // Animate volumetric cloud shell (camera-relative, always surrounds player)
+    if (volumeClouds) {
+      volumeClouds.position.copyFrom(camPos).addInPlace(new Vector3(0, 800, 0));
+      const vMat = volumeClouds.material as ShaderMaterial;
+      vMat.setFloat('uTime', time);
+      vMat.setVector3('uCamPos', camPos);
+      // Shift cloud density in storm vs clear zones
+      const stormMix = scene.fogColor.b > 0.35 ? 0.75 : 0.45;
+      vMat.setFloat('uCloudDensity', stormMix);
     }
     void playerAlt;
   };
@@ -723,6 +865,7 @@ export function createWorldEnvironment(scene: Scene, preset: QualityPresetConfig
     ocean,
     cloudsRoot: clouds.root,
     cloudMeshes,
+    volumeClouds,
     shadowGenerator,
     skyMesh,
     update,

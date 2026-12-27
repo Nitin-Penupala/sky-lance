@@ -15,7 +15,11 @@ import { AudioEngine } from '../core/audio';
 import { haptics } from '../core/haptics';
 import { InputManager } from '../core/input';
 import { PerfMonitor } from '../core/perf';
-import { QUALITY_PRESETS, pickPresetFromBenchFps } from '../core/presets';
+import {
+  DIFFICULTY_PRESETS,
+  QUALITY_PRESETS,
+  pickPresetFromBenchFps,
+} from '../core/presets';
 import { loadSettings, saveSettings } from '../core/settings';
 import {
   CameraMode,
@@ -44,6 +48,13 @@ import {
   sampleRail,
   saveStorySave,
 } from './story';
+import {
+  CheckpointState,
+  CHECKPOINT_KEY,
+  clearCheckpoint,
+  loadCheckpoint,
+  saveCheckpoint,
+} from '../core/types';
 import { GameWorldObjects, buildWorldObjects } from './world';
 import { WorldStreamer } from './worldStreamer';
 import {
@@ -75,6 +86,7 @@ interface ActiveMissile {
   age: number;
   maxAge: number;
   streak: ReturnType<VfxManager['attachMissileStreak']>;
+  audioId: string;
 }
 
 export interface SkyLanceHooks {
@@ -107,6 +119,9 @@ export class SkyLanceGame {
   public perf!: PerfMonitor;
 
   public settings: GameSettings;
+  public get difficulty() {
+    return DIFFICULTY_PRESETS[this.settings.difficulty];
+  }
   public phase: GamePhase = 'loading';
   private hooks: SkyLanceHooks;
 
@@ -162,6 +177,9 @@ export class SkyLanceGame {
   private checkpointIdx = 0;
   private missionTime = 0;
   private score = 0;
+  private checkpointTimer = 0;
+  private checkpointInterval = 45; // seconds between autosave checkpoints
+  private lastCheckpointTime = 0;
   private killFeed = '';
   private killFeedTimer = 0;
   private elapsed = 0;
@@ -262,6 +280,7 @@ export class SkyLanceGame {
     this.hooks.onLoadingText('Preparing F/A-18 fighter & enemy squadron...');
     this.player = new PlayerJet(this.scene, this.vfx);
     await this.player.loadModel(this.scene, this.env.shadowGenerator);
+    this.player.setDifficulty(this.difficulty);
 
     // Load missile template mesh for visual missiles
     try {
@@ -349,12 +368,13 @@ export class SkyLanceGame {
     }
     this.enemies = [];
 
+    const maxEnemies = this.difficulty.maxSimultaneousEnemies;
     const specs = [
       { id: 'f118_1', label: 'BANDIT 1', x: canyonCenterX(180) - 220, y: 210, z: 120, px: canyonCenterX(400), pz: 400, ang: 0.4 },
       { id: 'f118_2', label: 'BANDIT 2', x: canyonCenterX(620) + 210, y: 245, z: 620, px: canyonCenterX(900), pz: 900, ang: 2.1 },
       { id: 'f118_3', label: 'BANDIT 3', x: canyonCenterX(1550) - 200, y: 260, z: 1550, px: canyonCenterX(1600), pz: 1600, ang: 3.7 },
       { id: 'f118_4', label: 'BANDIT 4', x: canyonCenterX(2300) + 240, y: 280, z: 2300, px: canyonCenterX(2100), pz: 2100, ang: 5.0 },
-    ];
+    ].slice(0, maxEnemies);
 
     for (const s of specs) {
       const jet = new EnemyJet(
@@ -367,6 +387,7 @@ export class SkyLanceGame {
         this.vfx
       );
       await jet.loadModel(this.scene, this.env.shadowGenerator);
+      jet.setDifficulty(this.difficulty);
       this.enemies.push(jet);
     }
   }
@@ -392,7 +413,7 @@ export class SkyLanceGame {
 
     this.input.resetControls();
     this.audio.unlock();
-    this.audio.musicCue = ch.musicCue;
+    this.audio.setMusicCue(ch.musicCue);
     this.checkpointIdx = 0;
     this.chapterKills = 0;
     this.chapterRadars = 0;
@@ -503,7 +524,7 @@ export class SkyLanceGame {
     this.cutsceneDuration = 14.0;
     this.endingCredits = true;
     this.endingLineIdx = 0;
-    this.audio.musicCue = 'ending';
+    this.audio.setMusicCue('ending');
     this.pipeline.setPhotoDof(true, 130, 3.2);
     this.showSubtitle(ENDING_LINES[0]);
   }
@@ -531,6 +552,111 @@ export class SkyLanceGame {
         }
       }, 4200);
     }
+  }
+
+  // ---- Checkpoint system ----
+
+  private saveCheckpoint() {
+    const state: CheckpointState = {
+      version: 1,
+      chapterId: this.currentChapter.id,
+      missionTime: this.missionTime,
+      score: this.score,
+      playerPos: { x: this.player.position.x, y: this.player.position.y, z: this.player.position.z },
+      playerVel: { x: this.player.velocity.x, y: this.player.velocity.y, z: this.player.velocity.z },
+      playerSpeed: this.player.speed,
+      playerThrottle: this.player.throttle,
+      playerAfterburner: this.player.afterburner,
+      playerHp: this.player.hp,
+      playerAmmo: this.player.ammo,
+      playerMissiles: this.player.missiles,
+      playerFlares: this.player.flares,
+      enemies: this.enemies.filter((e) => e.alive).map((e) => ({
+        id: e.id,
+        alive: e.alive,
+        hp: e.hp,
+        pos: { x: e.position.x, y: e.position.y, z: e.position.z },
+      })),
+      radars: this.world.radars.map((r) => ({
+        id: r.id,
+        alive: r.alive,
+        hp: r.hp,
+      })),
+      checkpointIdx: this.checkpointIdx,
+      chapterKills: this.chapterKills,
+      chapterRadars: this.chapterRadars,
+      collectedPois: [...this.worldProgress.collectedPois],
+    };
+    saveCheckpoint(state);
+    this.setKillFeed('CHECKPOINT SAVED');
+  }
+
+  public restoreFromCheckpoint(): boolean {
+    const saved = loadCheckpoint();
+    if (!saved) return false;
+
+    // Restore chapter
+    this.startChapter(saved.chapterId, false);
+
+    // Restore player state
+    this.player.reset(
+      new Vector3(saved.playerPos.x, saved.playerPos.y, saved.playerPos.z),
+      0
+    );
+    this.player.velocity.copyFrom(new Vector3(saved.playerVel.x, saved.playerVel.y, saved.playerVel.z));
+    this.player.speed = saved.playerSpeed;
+    this.player.throttle = saved.playerThrottle;
+    this.player.afterburner = saved.playerAfterburner;
+    this.player.hp = saved.playerHp;
+    this.player.ammo = saved.playerAmmo;
+    this.player.missiles = saved.playerMissiles;
+    this.player.flares = saved.playerFlares;
+
+    // Restore mission state
+    this.missionTime = saved.missionTime;
+    this.score = saved.score;
+    this.checkpointIdx = saved.checkpointIdx;
+    this.chapterKills = saved.chapterKills;
+    this.chapterRadars = saved.chapterRadars;
+    this.worldProgress.collectedPois = saved.collectedPois;
+
+    // Restore enemy states
+    for (const e of this.enemies) {
+      const savedE = saved.enemies.find((se) => se.id === e.id);
+      if (savedE) {
+        e.alive = savedE.alive;
+        e.hp = savedE.hp;
+        e.root.setEnabled(savedE.alive);
+        e.position.copyFrom(new Vector3(savedE.pos.x, savedE.pos.y, savedE.pos.z));
+        e.root.position.copyFrom(e.position);
+        e.root.computeWorldMatrix(true);
+      } else {
+        // Enemy was dead in checkpoint - keep it dead
+        e.alive = false;
+        e.root.setEnabled(false);
+      }
+    }
+
+    // Restore radar states
+    for (const r of this.world.radars) {
+      const savedR = saved.radars.find((sr) => sr.id === r.id);
+      if (savedR) {
+        r.alive = savedR.alive;
+        r.hp = savedR.hp;
+        r.root.setEnabled(savedR.alive);
+      }
+    }
+
+    // Clear checkpoint after restore
+    clearCheckpoint();
+
+    this.setPhase('playing');
+    this.setKillFeed('CHECKPOINT RESUMED');
+    return true;
+  }
+
+  public hasCheckpoint(): boolean {
+    return loadCheckpoint() !== null;
   }
 
   private clearProjectiles() {
@@ -702,6 +828,7 @@ export class SkyLanceGame {
     this.settings = { ...this.settings, ...partial };
     this.input.invertPitch = this.settings.invertPitch;
     this.input.sensitivity = this.settings.sensitivity;
+    this.input.controlRemap = this.settings.controlRemap;
     this.audio.setVolumes(this.settings.masterVolume, this.settings.sfxVolume, this.settings.musicVolume);
     saveSettings(this.settings);
     this.hooks.onSettings({ ...this.settings });
@@ -906,7 +1033,8 @@ export class SkyLanceGame {
       }
     } else {
       // Lock builds smoothly when target is inside radar cone
-      const rate = current.dot > 0.88 ? 0.92 : 0.55;
+      const baseRate = current.dot > 0.88 ? 0.92 : 0.55;
+      const rate = baseRate / this.difficulty.lockTimeMult;
       this.lockProgress = Math.min(1, this.lockProgress + dt * rate);
     }
   }
@@ -945,6 +1073,7 @@ export class SkyLanceGame {
     mesh.position.copyFrom(origin);
     mesh.rotationQuaternion = Quaternion.FromLookDirectionLH(dir, Vector3.Up());
     const streak = this.vfx.attachMissileStreak(mesh, fromPlayer);
+    const mslId = `msl_${performance.now()}`;
     this.missiles.push({
       mesh,
       pos: origin.clone(),
@@ -956,8 +1085,12 @@ export class SkyLanceGame {
       age: 0,
       maxAge: 8.5,
       streak,
+      audioId: mslId,
     });
-    this.audio.playMissileLaunch();
+    this.audio.playSpatialMissileLaunch(
+      { x: origin.x, y: origin.y, z: origin.z },
+      mslId
+    );
   }
 
   private updateWeapons(dt: number) {
@@ -988,7 +1121,7 @@ export class SkyLanceGame {
       } else {
         if (Vector3.Distance(b.mesh.position, this.player.position) < 12) {
           if (this.spawnGraceTimer <= 0 && !this.cutsceneActive) {
-            this.player.hp = Math.max(0, this.player.hp - 5);
+            this.player.hp = Math.max(0, this.player.hp - 5 * this.difficulty.enemyDamageMult);
           }
           hit = true;
         }
@@ -1036,6 +1169,17 @@ export class SkyLanceGame {
       const flk = 0.85 + Math.random() * 0.35;
       m.streak.flame.scaling.set(0.95, flk, 0.95);
 
+      // Update spatial audio position & Doppler for this missile
+      this.audio.updateSpatialSource(m.audioId, {
+        x: m.pos.x,
+        y: m.pos.y,
+        z: m.pos.z,
+      }, {
+        x: m.vel.x,
+        y: m.vel.y,
+        z: m.vel.z,
+      });
+
       let exploded = false;
       if (m.fromPlayer) {
         for (const e of this.enemies) {
@@ -1057,7 +1201,7 @@ export class SkyLanceGame {
       } else {
         if (Vector3.Distance(m.pos, this.player.position) < 16) {
           if (this.spawnGraceTimer <= 0 && !this.cutsceneActive) {
-            this.player.hp = Math.max(0, this.player.hp - 28);
+            this.player.hp = Math.max(0, this.player.hp - 28 * this.difficulty.enemyDamageMult);
           }
           this.vfx.spawnExplosion(m.pos, 0.8);
           this.audio.playExplosion(15);
@@ -1104,14 +1248,20 @@ export class SkyLanceGame {
   }
 
   private damageEnemy(e: EnemyJet, dmg: number) {
-    e.hp -= dmg;
+    // Apply player damage multiplier from difficulty
+    const finalDmg = dmg * this.difficulty.playerDamageMult;
+    e.hp -= finalDmg;
     if (e.hp <= 0 && e.alive) {
       e.alive = false;
       e.root.setEnabled(false);
       this.score += 500;
       this.setKillFeed(`SPLASH ${e.label}`);
       this.vfx.spawnExplosion(e.position, 1.35);
-      this.audio.playExplosion(Vector3.Distance(e.position, this.player.position));
+      this.audio.playSpatialExplosion(
+        { x: e.position.x, y: e.position.y, z: e.position.z },
+        Vector3.Distance(e.position, this.player.position),
+        `enemy_${e.id}`
+      );
       this.cameraRig.addShake(0.65, 16);
       this.lastActionTime = this.elapsed;
       this.chapterKills++;
@@ -1126,14 +1276,19 @@ export class SkyLanceGame {
   }
 
   private damageRadar(r: GameWorldObjects['radars'][number], dmg: number) {
-    r.hp -= dmg;
+    const finalDmg = dmg * this.difficulty.playerDamageMult;
+    r.hp -= finalDmg;
     if (r.hp <= 0 && r.alive) {
       r.alive = false;
       r.root.setEnabled(false);
       this.score += 350;
       this.setKillFeed(`DESTROYED ${r.label}`);
       this.vfx.spawnExplosion(r.position, 1.5);
-      this.audio.playExplosion(Vector3.Distance(r.position, this.player.position));
+      this.audio.playSpatialExplosion(
+        { x: r.position.x, y: r.position.y, z: r.position.z },
+        Vector3.Distance(r.position, this.player.position),
+        `radar_${r.id}`
+      );
       this.cameraRig.addShake(0.8, 14);
       this.lastActionTime = this.elapsed;
       this.chapterRadars++;
@@ -1560,8 +1715,32 @@ export class SkyLanceGame {
             eInc,
             (orig, dir) => this.spawnBullet(orig, dir, false),
             (orig, dir) => this.spawnMissile(orig, dir, false, 'player'),
-            (closing, dist) => this.audio.playFlybyDoppler(closing, dist)
+            (closing, dist) => this.audio.playFlybyDoppler(closing, dist, 'enemy_flyby')
           );
+        }
+
+        // Spatial audio: track each living enemy jet as a moving source
+        for (const e of this.enemies) {
+          if (e.alive) {
+            this.audio.updateSpatialSource(`enemy_${e.id}`, {
+              x: e.position.x,
+              y: e.position.y,
+              z: e.position.z,
+            }, {
+              x: e.velocity.x,
+              y: e.velocity.y,
+              z: e.velocity.z,
+            });
+          }
+        }
+
+        // ---- Mid-mission autosave checkpoint (industry-standard: retry from checkpoint, not chapter start) ----
+        this.checkpointTimer += realDt;
+        const diff = this.difficulty;
+        const adjustedInterval = this.checkpointInterval * diff.checkpointIntervalMult;
+        if (this.checkpointTimer - this.lastCheckpointTime >= adjustedInterval && this.phase === 'playing' && !this.cutsceneActive && !this.crashActive) {
+          this.lastCheckpointTime = this.checkpointTimer;
+          this.saveCheckpoint();
         }
 
         this.updateWeapons(dt);
@@ -1577,7 +1756,11 @@ export class SkyLanceGame {
         if (this.player.hp <= 0 && !this.crashActive) {
           this.defeatReason = 'SHOT DOWN';
           this.vfx.spawnExplosion(this.player.position, 1.5);
-          this.audio.playExplosion(10);
+          this.audio.playSpatialExplosion(
+            { x: this.player.position.x, y: this.player.position.y, z: this.player.position.z },
+            10,
+            'player_crash'
+          );
           this.setPhase('defeat');
         } else if (enemiesLeft === 0 && radarsLeft === 0) {
           this.setPhase('victory');
@@ -1622,6 +1805,30 @@ export class SkyLanceGame {
       if (!this.cutsceneActive && !this.crashActive) {
         this.updateCamera(dt, realDt, input.roll);
       }
+
+      // Update audio listener to camera position each frame (spatial audio)
+      this.audio.setListenerPosition(
+        this.camera.position.x,
+        this.camera.position.y,
+        this.camera.position.z
+      );
+      const listenerFwd = this.camera.getForwardRay().direction;
+      this.audio.setListenerOrientation(
+        listenerFwd.x, listenerFwd.y, listenerFwd.z,
+        0, 1, 0
+      );
+
+      // Spatial audio: track player jet as a moving source
+      const playerVel = this.player.velocity;
+      this.audio.updateSpatialSource('player_jet', {
+        x: this.player.position.x,
+        y: this.player.position.y,
+        z: this.player.position.z,
+      }, {
+        x: playerVel.x,
+        y: playerVel.y,
+        z: playerVel.z,
+      });
 
       // Stream zone chunks, check POI recon caches, and blend dynamic sky/weather mood
       const { lightningIntensity } = this.streamer

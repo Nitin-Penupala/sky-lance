@@ -11,7 +11,7 @@ import {
 } from '@babylonjs/core';
 import { loadNormalizedModel } from '../assets/loader';
 import { ControlInput } from '../core/input';
-import { CameraMode } from '../core/types';
+import { CameraMode, DifficultyConfig } from '../core/types';
 import { getTerrainHeight, getTerrainNormal } from '../render/terrainData';
 import { VfxManager } from '../render/vfx';
 
@@ -67,6 +67,9 @@ export class PlayerJet {
   public contrailR!: ReturnType<VfxManager['createContrailEmitter']>;
   public cockpitFrame: TransformNode;
 
+  // Difficulty multipliers applied to flight model
+  private difficulty: DifficultyConfig;
+
   private surfaces: ProceduralControlSurfaces;
   // Sky Fighters 3D style coordinated bank-to-turn state (prevents unwanted inverted spinning!)
   private headingYaw = 0;
@@ -96,6 +99,25 @@ export class PlayerJet {
     this.vapourCone = vfx.createVapourCone(this.visualNode);
     this.contrailL = vfx.createContrailEmitter(this.visualNode, new Vector3(-6.7, 0.05, -2.5));
     this.contrailR = vfx.createContrailEmitter(this.visualNode, new Vector3(6.7, 0.05, -2.5));
+
+    // Default to normal difficulty; overridden by setDifficulty()
+    this.difficulty = {
+      id: 'normal',
+      name: 'NORMAL',
+      enemyDamageMult: 1.0,
+      playerDamageMult: 1.0,
+      enemyReactionTimeOffsetMs: 0,
+      lockTimeMult: 1.0,
+      maxSimultaneousEnemies: 3,
+      aiAggressionMult: 1.0,
+      checkpointIntervalMult: 1.0,
+      stallSpeedMult: 1.0,
+      gForceLimitMult: 1.0,
+    };
+  }
+
+  public setDifficulty(diff: DifficultyConfig) {
+    this.difficulty = diff;
   }
 
   public async loadModel(scene: Scene, shadowGen: CascadedShadowGenerator | null) {
@@ -391,8 +413,10 @@ export class PlayerJet {
     const accel = this.afterburner ? 68 : 44;
     const gravityEffect = -fwd.y * 22;
     this.speed += ((targetSpeed - this.speed) * (accel / 100) + gravityEffect) * dt;
-    this.speed = Math.max(96, Math.min(325, this.speed));
-    this.stalling = false;
+    // Difficulty: stall speed multiplier (higher = easier to stall)
+    const stallSpeed = 96 * this.difficulty.stallSpeedMult;
+    this.stalling = this.speed < stallSpeed + 12;
+    this.speed = Math.max(stallSpeed, Math.min(325, this.speed));
 
     // Crisp velocity alignment (tight agile grip — jet goes right where the nose points!)
     const desiredVel = fwd.scale(this.speed);
@@ -466,7 +490,9 @@ export class PlayerJet {
     }
 
     // Approximate G-force telemetry (reflects both pitch pulls & high-G banked turns!)
-    this.gForce = 1.0 + (Math.abs(this.pitchRate) + Math.abs(this.yawRate) * 0.9) * (this.speed / 65) * 1.3;
+    let rawG = 1.0 + (Math.abs(this.pitchRate) + Math.abs(this.yawRate) * 0.9) * (this.speed / 65) * 1.3;
+    // Difficulty: G-force limit multiplier (higher = more tolerance before effects)
+    this.gForce = Math.min(rawG, 9.0 * this.difficulty.gForceLimitMult);
 
     // Smooth blended control surface animations
     this.surfaces.aileronL.rotation.x += (-input.roll * 0.48 - this.surfaces.aileronL.rotation.x) * Math.min(1, dt * 12);

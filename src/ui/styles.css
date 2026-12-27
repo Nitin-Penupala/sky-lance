@@ -482,6 +482,17 @@ html, body {
   color: #101318;
 }
 
+.seg-btn.remapping {
+  background: #fbbf24;
+  color: #101318;
+  animation: remapPulse 1s ease-in-out infinite;
+}
+
+@keyframes remapPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
 .sw-btn {
   position: relative;
   width: 48px;
@@ -660,6 +671,38 @@ html, body {
 .marker.carrier .marker-box { border-color: var(--mint); border-radius: 50%; width: 18px; height: 18px; }
 .marker.waypoint .marker-box { border-color: #f0d28c; border-radius: 50%; width: 24px; height: 24px; }
 .marker.waypoint { display: flex; flex-direction: column-reverse; align-items: center; gap: 3px; }
+
+/* =====================================================================
+   COLORBLIND ACCESSIBILITY — pattern overlays so color is never the only cue
+   ===================================================================== */
+body.colorblind-protanopia .marker.enemy .marker-box,
+body.colorblind-deuteranopia .marker.enemy .marker-box {
+  background: repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(255, 255, 255, 0.3) 4px, rgba(255, 255, 255, 0.3) 8px);
+  border-style: dashed;
+}
+body.colorblind-tritanopia .marker.enemy .marker-box {
+  background: repeating-linear-gradient(135deg, transparent, transparent 4px, rgba(255, 255, 255, 0.3) 4px, rgba(255, 255, 255, 0.3) 8px);
+  border-style: dotted;
+}
+
+body.colorblind-protanopia .marker.radar .marker-box,
+body.colorblind-deuteranopia .marker.radar .marker-box {
+  background: repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(255, 255, 255, 0.3) 4px, rgba(255, 255, 255, 0.3) 8px);
+  border-style: dashed;
+}
+body.colorblind-tritanopia .marker.radar .marker-box {
+  background: repeating-linear-gradient(135deg, transparent, transparent 4px, rgba(255, 255, 255, 0.3) 4px, rgba(255, 255, 255, 0.3) 8px);
+  border-style: dotted;
+}
+
+/* Enemy blips on radar get a white cross for colorblind users */
+body.colorblind-protanopia .m-radar-blip.enemy,
+body.colorblind-deuteranopia .m-radar-blip.enemy,
+body.colorblind-tritanopia .m-radar-blip.enemy {
+  background: #fff !important;
+  box-shadow: 0 0 6px #fff !important;
+  border: 1px solid #000 !important;
+}
 
 .marker-label {
   font-size: 9px;

@@ -46,6 +46,7 @@ export class InputManager {
   public botOverride: Partial<ControlInput> | null = null;
   public invertPitch = false;
   public sensitivity = 1.0;
+  public controlRemap: Record<string, string> = {}; // action -> key code (e.g., { missile: 'KeyM' })
 
   private canvas: HTMLCanvasElement;
   private listeners: Array<() => void> = [];
@@ -73,16 +74,20 @@ export class InputManager {
       const already = this.keys.has(e.code);
       this.keys.add(e.code);
       if (!already) {
-        if (e.code === 'KeyM' || e.code === 'KeyE') this.missileLatch = true;
-        if (e.code === 'KeyF' || e.code === 'KeyX') this.flareLatch = true;
-        if (e.code === 'KeyC' || e.code === 'KeyV') this.cameraLatch = true;
-        if (e.code === 'Tab' || e.code === 'KeyT') {
+        if (this.isActionKey(e.code, 'missile')) this.missileLatch = true;
+        if (this.isActionKey(e.code, 'flare')) this.flareLatch = true;
+        if (this.isActionKey(e.code, 'camera')) this.cameraLatch = true;
+        if (this.isActionKey(e.code, 'target')) {
           e.preventDefault();
           this.targetLatch = true;
         }
-        if (e.code === 'Escape' || e.code === 'KeyP') this.pauseLatch = true;
-        if (e.code === 'KeyG') this.gearLatch = true;
-        if (e.code === 'KeyH') this.canopyLatch = true;
+        if (this.isActionKey(e.code, 'pause')) this.pauseLatch = true;
+        if (this.isActionKey(e.code, 'gear')) this.gearLatch = true;
+        if (this.isActionKey(e.code, 'canopy')) this.canopyLatch = true;
+        if (this.isActionKey(e.code, 'cannon')) {
+          // Space is also the jump key for scrolling; prevent page scroll when remapped to cannon
+          if (e.code === 'Space') e.preventDefault();
+        }
       }
     }) as EventListener);
 
@@ -133,6 +138,27 @@ export class InputManager {
     this.touchAfterburner = false;
     this.pointerX = 0;
     this.pointerY = 0;
+  }
+
+  /**
+   * Check if a key code triggers the given action, considering both defaults and remaps.
+   */
+  public isActionKey(code: string, action: string): boolean {
+    // Check remap first
+    const remapped = this.controlRemap[action];
+    if (remapped && code === remapped) return true;
+    // Defaults
+    switch (action) {
+      case 'missile': return code === 'KeyM' || code === 'KeyE';
+      case 'flare': return code === 'KeyF' || code === 'KeyX';
+      case 'camera': return code === 'KeyC' || code === 'KeyV';
+      case 'target': return code === 'Tab' || code === 'KeyT';
+      case 'pause': return code === 'Escape' || code === 'KeyP';
+      case 'gear': return code === 'KeyG';
+      case 'canopy': return code === 'KeyH';
+      case 'cannon': return code === 'Space';
+      default: return false;
+    }
   }
 
   public setTouchStick(roll: number, pitch: number) {

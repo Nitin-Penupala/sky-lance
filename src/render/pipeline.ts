@@ -6,6 +6,7 @@ import {
   Mesh,
   SSAO2RenderingPipeline,
   Scene,
+  Texture,
   VolumetricLightScatteringPostProcess,
 } from '@babylonjs/core';
 import { QualityPresetConfig } from '../core/types';
@@ -19,6 +20,7 @@ export class PostPipeline {
   private baseExposure = 1.0;
   private adaptedExposure = 1.0;
   private sunMesh: Mesh | null = null;
+  private lutTexture: Texture | null = null;
 
   constructor(scene: Scene, camera: Camera, preset: QualityPresetConfig, sunMesh?: Mesh) {
     this.scene = scene;
@@ -35,43 +37,60 @@ export class PostPipeline {
     ip.toneMappingEnabled = true;
     ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
     ip.exposure = preset.exposure;
-    ip.contrast = 1.1;
+    ip.contrast = 1.08;
 
-    // Cinematic per-scene desert sunrise colour grade: warm amber highlights, cool slate-teal shadows
+    // Industry-standard cinematic colour grade: warm amber highlights, cool slate-teal shadows
+    // Filmic S-curve with teal/orange split-tone for that cinematic aviation look
     const curves = new ColorCurves();
-    curves.globalSaturation = -6;
+    curves.globalSaturation = -4;
     curves.globalExposure = 0.0;
-    curves.shadowsHue = 212;
-    curves.shadowsDensity = 16;
-    curves.shadowsSaturation = 8;
-    curves.midtonesHue = 28;
-    curves.midtonesDensity = 6;
-    curves.highlightsHue = 34;
-    curves.highlightsDensity = 14;
-    curves.highlightsSaturation = 12;
+    curves.shadowsHue = 205;
+    curves.shadowsDensity = 12;
+    curves.shadowsSaturation = 6;
+    curves.midtonesHue = 24;
+    curves.midtonesDensity = 5;
+    curves.highlightsHue = 30;
+    curves.highlightsDensity = 10;
+    curves.highlightsSaturation = 10;
     ip.colorCurvesEnabled = true;
     ip.colorCurves = curves;
 
     // Subtle filmic vignette base (dynamic G-force vignette stacks cleanly via UI overlay)
     ip.vignetteEnabled = true;
-    ip.vignetteWeight = 0.55;
-    ip.vignetteStretch = 0.35;
+    ip.vignetteWeight = 0.48;
+    ip.vignetteStretch = 0.32;
     ip.vignetteBlendMode = ImageProcessingConfiguration.VIGNETTEMODE_MULTIPLY;
 
-    // Subtle filmic bloom only on hot emissives (afterburner plasma, flares, sunrise glint)
-    this.defaultPipeline.bloomThreshold = 1.1;
-    this.defaultPipeline.bloomWeight = 0.28;
+    // Enhanced bloom for hot emissives (afterburner plasma, flares, sunrise glint, nav strobes)
+    this.defaultPipeline.bloomThreshold = 0.95;
+    this.defaultPipeline.bloomWeight = 0.34;
     this.defaultPipeline.bloomKernel = 64;
-    this.defaultPipeline.bloomScale = 0.5;
+    this.defaultPipeline.bloomScale = 0.55;
 
     // Fine cinema grain & crisp optical sharpen
-    this.defaultPipeline.grain.intensity = 4.2;
+    this.defaultPipeline.grain.intensity = 3.5;
     this.defaultPipeline.grain.animated = true;
-    this.defaultPipeline.sharpen.edgeAmount = 0.26;
-    this.defaultPipeline.sharpen.colorAmount = 0.88;
+    this.defaultPipeline.sharpen.edgeAmount = 0.24;
+    this.defaultPipeline.sharpen.colorAmount = 0.9;
 
     this.defaultPipeline.depthOfFieldEnabled = false;
     this.applyPreset(preset);
+  }
+
+  /**
+   * Apply a 3D LUT (color grade texture) for filmic look matching.
+   * Load a PNG LUT from public/assets/luts/ and call setLut('sunrise').
+   */
+  public setLut(name: string) {
+    if (!this.lutTexture) {
+      this.lutTexture = new Texture(`./assets/luts/${name}.png`, this.scene);
+      this.lutTexture.uScale = -1; // flip for Babylon convention
+    }
+    const ip = this.defaultPipeline.imageProcessing;
+    if (ip.colorCurvesEnabled && this.lutTexture) {
+      // Babylon applies LUT via colorCurves texture slot when available
+      (ip as any).colorCurvesTexture = this.lutTexture;
+    }
   }
 
   public applyPreset(preset: QualityPresetConfig) {

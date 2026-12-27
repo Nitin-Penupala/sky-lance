@@ -1,6 +1,6 @@
 import { CREDITS_LIST, HDRI_ASSET } from '../assets/manifest';
 import { haptics, setHapticsEnabled } from '../core/haptics';
-import { GameSettings, HudSnapshot, PerfSnapshot, QualityPresetId } from '../core/types';
+import { DifficultyLevel, GameSettings, HudSnapshot, PerfSnapshot, QualityPresetId } from '../core/types';
 import { SkyLanceGame } from '../game/game';
 import { STORY_CHAPTERS } from '../game/story';
 import { WORLD_ZONES, ZoneId } from '../game/worldZones';
@@ -38,6 +38,7 @@ export class UIController {
   private mobileMode = false;
   private dynamicStick = true;
   private hapticsOn = true;
+  private remappingAction: string | null = null;
   private lastLocked = false;
   private lastSubtitleKey = '';
   private lastEndKey = '';
@@ -150,6 +151,9 @@ export class UIController {
       window.matchMedia('(pointer: coarse)').matches ||
       window.innerWidth <= 920;
     document.body.classList.toggle('mobile-hud', this.mobileMode);
+    if (this.game.settings.colorblindMode !== 'none') {
+      document.body.classList.add(`colorblind-${this.game.settings.colorblindMode}`);
+    }
 
     this.buildTitle();
     this.buildHud();
@@ -209,6 +213,13 @@ export class UIController {
     const d = document.createElement(tag);
     d.className = cls;
     return d;
+  }
+
+  private defaultKeyFor(action: string): string {
+    const defaults: Record<string, string> = {
+      missile: 'M', flare: 'F', camera: 'C', target: 'TAB', pause: 'ESC', gear: 'G', canopy: 'H',
+    };
+    return defaults[action] ?? '-';
   }
 
   private buildTitle() {
@@ -754,16 +765,26 @@ export class UIController {
       if (key !== this.lastEndKey) {
         this.lastEndKey = key;
         const reason = this.game.defeatReason || 'AIRCRAFT LOST';
+        const hasCheckpoint = phase === 'defeat' && this.game.hasCheckpoint();
         this.endEl.innerHTML = `
           <div class="sheet-card" style="text-align:center;">
             <div class="sheet-kicker" style="color:${phase === 'victory' ? '#6ee7b7' : '#f87171'};">${phase === 'victory' ? 'AIRSPACE SECURED' : reason}</div>
             <div class="sheet-title">${phase === 'victory' ? 'SORTIE COMPLETE' : 'AIRCRAFT LOST'}</div>
-            <div class="sheet-actions" style="flex-direction:row;justify-content:center;">
-              <button class="t-play-btn compact" id="btn-retry">${phase === 'victory' ? 'FLY AGAIN' : 'RETRY'}</button>
+            <div class="sheet-actions" style="flex-direction:row;justify-content:center;gap:10px;">
+              ${hasCheckpoint ? `<button class="t-play-btn compact" id="btn-resume-checkpoint">RESUME FROM CHECKPOINT</button>` : ''}
+              <button class="t-play-btn compact" id="btn-retry">${phase === 'victory' ? 'FLY AGAIN' : 'RETRY CHAPTER'}</button>
               <button class="sheet-btn" id="btn-menu">HANGAR</button>
             </div>
           </div>
         `;
+        if (hasCheckpoint) {
+          this.endEl.querySelector('#btn-resume-checkpoint')?.addEventListener('click', () => {
+            haptics.tap();
+            if (this.game.restoreFromCheckpoint()) {
+              this.endEl.style.display = 'none';
+            }
+          });
+        }
         this.endEl.querySelector('#btn-retry')?.addEventListener('click', () => { haptics.tap(); this.game.startMission(); });
         this.endEl.querySelector('#btn-menu')?.addEventListener('click', () => { haptics.tap(); this.game.setPhase('title'); });
       }
@@ -935,6 +956,27 @@ export class UIController {
               <span>Touch HUD</span>
               <button class="sw-btn ${this.mobileMode ? 'on' : ''}" id="sw-mob"><span></span></button>
             </div>
+            <div class="set-row">
+              <span>Difficulty</span>
+              <div class="seg-group">
+                ${(['easy', 'normal', 'hard'] as const).map((d) => `<button class="seg-btn ${s.difficulty === d ? 'active' : ''}" data-diff="${d}">${d.charAt(0).toUpperCase() + d.slice(1)}</button>`).join('')}
+              </div>
+            </div>
+            <div class="set-row">
+              <span>Colorblind</span>
+              <div class="seg-group">
+                ${(['none', 'protanopia', 'deuteranopia', 'tritanopia'] as const).map((m) => `<button class="seg-btn ${s.colorblindMode === m ? 'active' : ''}" data-cb="${m}">${m.charAt(0).toUpperCase() + m.slice(1)}</button>`).join('')}
+              </div>
+            </div>
+            <div class="set-row">
+              <span>Controls</span>
+              <div class="seg-group" style="flex-direction:column;gap:6px;align-items:flex-start;">
+                ${(['missile', 'flare', 'camera', 'target', 'pause', 'gear', 'canopy'] as const).map((action) => {
+                  const bound = s.controlRemap[action] || this.defaultKeyFor(action);
+                  return `<button class="seg-btn" data-remap="${action}" style="width:140px;text-align:left;">${action.toUpperCase()}: ${bound}</button>`;
+                }).join('')}
+              </div>
+            </div>
           </div>
         </div>
       `;
@@ -987,6 +1029,47 @@ export class UIController {
         this.touchEl.classList.toggle('active', this.game.phase === 'playing' && this.mobileMode);
         this.renderPauseModal(fromTitle);
       });
+      this.pauseEl.querySelectorAll('[data-diff]').forEach((b) => {
+        b.addEventListener('click', () => {
+          haptics.toggle();
+          const d = b.getAttribute('data-diff') as DifficultyLevel;
+          this.game.updateSettings({ difficulty: d });
+          this.renderPauseModal(fromTitle);
+        });
+      });
+      this.pauseEl.querySelectorAll('[data-cb]').forEach((b) => {
+        b.addEventListener('click', () => {
+          haptics.toggle();
+          const m = b.getAttribute('data-cb') as 'none' | 'protanopia' | 'deuteranopia' | 'tritanopia';
+          this.game.updateSettings({ colorblindMode: m });
+          // Apply colorblind class to body for CSS patterns
+          document.body.className = document.body.className.replace(/colorblind-\S+/g, '');
+          if (m !== 'none') document.body.classList.add(`colorblind-${m}`);
+          this.renderPauseModal(fromTitle);
+        });
+      });
+      // ---- Control remapping UI ----
+      this.pauseEl.querySelectorAll('[data-remap]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const action = b.getAttribute('data-remap')!;
+          this.remappingAction = action;
+          b.textContent = 'PRESS KEY…';
+          b.classList.add('remapping');
+        });
+      });
+      const onRemapKey = (e: KeyboardEvent) => {
+        if (!this.remappingAction) return;
+        e.preventDefault();
+        const code = e.code;
+        const remap = { ...this.game.settings.controlRemap };
+        remap[this.remappingAction] = code;
+        this.game.updateSettings({ controlRemap: remap });
+        this.remappingAction = null;
+        this.renderPauseModal(fromTitle);
+        window.removeEventListener('keydown', onRemapKey);
+      };
+      window.addEventListener('keydown', onRemapKey);
+
       this.pauseEl.querySelector('#btn-back')?.addEventListener('click', closeModal);
       return;
     }

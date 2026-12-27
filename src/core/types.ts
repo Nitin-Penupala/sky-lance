@@ -3,6 +3,7 @@ export type QualityPresetId = 'Low' | 'Medium' | 'High' | 'Ultra';
 export type CameraMode = 'chase' | 'lockon' | 'cockpit';
 
 export type GamePhase = 'loading' | 'title' | 'playing' | 'paused' | 'victory' | 'defeat';
+export type DifficultyLevel = 'easy' | 'normal' | 'hard';
 
 export type AIState = 'patrol' | 'pursue' | 'evade' | 'break';
 
@@ -27,6 +28,24 @@ export interface QualityPresetConfig {
   exposure: number;
 }
 
+export interface DifficultyConfig {
+  id: DifficultyLevel;
+  name: string;
+  // Damage multipliers
+  enemyDamageMult: number;   // how much damage enemies deal to player
+  playerDamageMult: number;  // how much damage player deals to enemies
+  // AI behavior
+  enemyReactionTimeOffsetMs: number; // added to AI reaction (positive = slower)
+  lockTimeMult: number;      // how long it takes to lock on (1.0 = baseline)
+  maxSimultaneousEnemies: number;
+  aiAggressionMult: number;  // how aggressively AI pursues/attacks
+  // Checkpoint frequency
+  checkpointIntervalMult: number; // 1.0 = baseline, higher = more frequent checkpoints
+  // Player tolerance
+  stallSpeedMult: number;    // higher = easier to stall
+  gForceLimitMult: number;   // higher = more G tolerance before effects
+}
+
 export interface GameSettings {
   quality: QualityPresetId;
   masterVolume: number;
@@ -36,6 +55,9 @@ export interface GameSettings {
   sensitivity: number;
   cameraMode: CameraMode;
   autoQualityDone: boolean;
+  difficulty: DifficultyLevel;
+  colorblindMode: 'none' | 'protanopia' | 'deuteranopia' | 'tritanopia';
+  controlRemap: Record<string, string>; // action -> key code mapping
 }
 
 export interface ProjectedMarker {
@@ -132,4 +154,62 @@ export interface PerfSnapshot {
   activeMeshes: number;
   textureMemoryMB: number;
   preset: QualityPresetId;
+}
+
+/**
+ * Mid-mission checkpoint state — autosaved before major challenges.
+ * Enables instant retry without restarting the whole chapter.
+ */
+export interface CheckpointState {
+  version: number;
+  chapterId: number;
+  missionTime: number;
+  score: number;
+  playerPos: { x: number; y: number; z: number };
+  playerVel: { x: number; y: number; z: number };
+  playerSpeed: number;
+  playerThrottle: number;
+  playerAfterburner: boolean;
+  playerHp: number;
+  playerAmmo: number;
+  playerMissiles: number;
+  playerFlares: number;
+  enemies: Array<{ id: string; alive: boolean; hp: number; pos: { x: number; y: number; z: number } }>;
+  radars: Array<{ id: string; alive: boolean; hp: number }>;
+  checkpointIdx: number;
+  chapterKills: number;
+  chapterRadars: number;
+  collectedPois: string[];
+}
+
+export const CHECKPOINT_KEY = 'sky_lance_checkpoint_v1';
+
+export function loadCheckpoint(): CheckpointState | null {
+  try {
+    const raw = localStorage.getItem(CHECKPOINT_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<CheckpointState>;
+    if (p.version === 1 && p.chapterId) {
+      return p as CheckpointState;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveCheckpoint(state: CheckpointState): void {
+  try {
+    localStorage.setItem(CHECKPOINT_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearCheckpoint(): void {
+  try {
+    localStorage.removeItem(CHECKPOINT_KEY);
+  } catch {
+    // ignore
+  }
 }

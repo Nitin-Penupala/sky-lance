@@ -1,15 +1,37 @@
 /**
- * Throttle-responsive fighter jet Web Audio engine (Sky Lance Android & Desktop):
+ * Industry-standard fighter jet Web Audio engine (Sky Lance Android & Desktop):
+ *
+ * ARCHITECTURE (per audio research):
+ *   music stems (Howler) → musicBus → duckNode(gain) → master → destination
+ *   sfx one-shots        → sfxBus  ───────────────────→ master
+ *   spatial sources      → PannerNode ───────────────→ master
+ *
+ * FEATURES:
  * - Smooth turbine spool-up / spool-down lag tracking real throttle
  * - Deep sub-bass jet rumble + broadband afterburner shock roar + airflow rush
- * - Authentic redesigned fighter-jet warning cues:
- *   • RWR Missile Threat: rapid tactical dual-tone chirp (1680Hz <-> 1240Hz)
- *   • Terrain Pull-Up: classic descending cockpit "WHOOP-WHOOP"
- *   • Stall Caution: muted stick-shaker pulse
- *   • AIM-9 Lock Seeker: pulsing infrared growl -> solid crisp lock tone
+ * - Authentic fighter-jet warning cues (RWR, terrain pull-up, stall, AIM-9 lock)
  * - Canyon reverb zone (ConvolverNode) + 3-layer adaptive orchestral score with ducking
+ * - SPATIAL AUDIO: PannerNode per 3D source (jet, missiles, explosions) with HRTF/equalpower
+ * - MANUAL DOPPLER: pitch-shift on fly-bys (Web Audio spec removed setVelocity, so we compute it)
+ * - REAL MUSIC: Howler.js stem files with per-layer intensity crossfading (vertical remixing)
+ * - AUDIO LISTENER: tracks Babylon camera position every frame
+ * - DUCKING: event-triggered music bus ducking under loud SFX (attack ~30ms, release ~400ms)
+ * - Mobile-safe: equalpower panning (cheaper than HRTF), suspend/resume on app visibility
  */
+import { Howl, Howler } from 'howler';
+
+export type MusicCueId = 'theme' | 'tension' | 'action' | 'climax' | 'ending';
+
+export interface SpatialSource {
+  id: string;
+  panner: PannerNode;
+  gain: GainNode;
+  lastPos: { x: number; y: number; z: number };
+  lastVel: { x: number; y: number; z: number };
+}
+
 export class AudioEngine {
+  // ── Core graph ──────────────────────────────────────────────────────────
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
@@ -18,8 +40,9 @@ export class AudioEngine {
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
   private convolver: ConvolverNode | null = null;
+  private listener: AudioListener | null = null;
 
-  // Responsive multi-band jet engine stack
+  // ── Responsive multi-band jet engine stack ──────────────────────────────
   private jetFilter: BiquadFilterNode | null = null;
   private jetNoiseGain: GainNode | null = null;
   private subOsc: OscillatorNode | null = null;
@@ -34,7 +57,7 @@ export class AudioEngine {
   private buffetGain: GainNode | null = null;
   private spoolLevel = 0.55;
 
-  // Redesigned authentic warning oscillators
+  // ── Warning oscillators ─────────────────────────────────────────────────
   private lockOsc: OscillatorNode | null = null;
   private lockGain: GainNode | null = null;
   private lockTimer = 0;
@@ -47,31 +70,209 @@ export class AudioEngine {
   private pullupGain: GainNode | null = null;
   private pullupTimer = 0;
 
+  // ── Adaptive music (Howler.js stems + synthesized fallback) ─────────────
   private musicTimer = 0;
   private musicStep = 0;
   private duckLevel = 1.0;
-  public musicCue: 'theme' | 'tension' | 'action' | 'climax' | 'ending' = 'theme';
+  public musicCue: MusicCueId = 'theme';
   private customMusicEl: HTMLAudioElement | null = null;
+
+  // Music stems (real audio files, loaded lazily)
+  private musicStems: Map<MusicCueId, Howl | null> = new Map();
+  private musicStemGains: Map<MusicCueId, GainNode> = new Map();
+  private musicStemsReady = false;
+  private musicIntensity = 0; // 0..1 combat intensity drives stem crossfades
+
+  // ── Spatial audio ───────────────────────────────────────────────────────
+  private spatialSources: Map<string, SpatialSource> = new Map();
+  private readonly speedOfSound = 343; // m/s
+  private listenerPos = { x: 0, y: 0, z: 0 };
+
+  // ── State ───────────────────────────────────────────────────────────────
   private unlocked = false;
+  private visibilityHandler: (() => void) | null = null;
 
   public masterVolume = 0.85;
   public sfxVolume = 0.92;
   public musicVolume = 0.48;
 
-  private createImpulseResponse(ctx: AudioContext, duration = 2.2, decay = 3.0): AudioBuffer {
-    const length = Math.floor(ctx.sampleRate * duration);
-    const buf = ctx.createBuffer(2, length, ctx.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const data = buf.getChannelData(ch);
-      for (let i = 0; i < length; i++) {
-        const env = Math.pow(1 - i / length, decay);
-        const echo = i > ctx.sampleRate * 0.16 && i < ctx.sampleRate * 0.42 ? 0.35 : 0;
-        data[i] = (Math.random() * 2 - 1) * env * (0.65 + echo);
-      }
-    }
-    return buf;
+  // ── Spatial audio helpers ───────────────────────────────────────────────
+  private createPanner(id: string): SpatialSource {
+    if (!this.ctx) throw new Error('AudioContext not ready');
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'equalpower'; // cheaper than HRTF, mobile-friendly
+    panner.distanceModel = 'inverse';
+    panner.refDistance = 25;
+    panner.maxDistance = 4000;
+    panner.rolloffFactor = 1.0;
+    panner.coneInnerAngle = 360;
+    panner.coneOuterAngle = 0;
+    panner.coneOuterGain = 0.0;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = this.sfxVolume;
+
+    panner.connect(gain);
+    gain.connect(this.masterGain!);
+
+    const src: SpatialSource = {
+      id,
+      panner,
+      gain,
+      lastPos: { x: 0, y: 0, z: 0 },
+      lastVel: { x: 0, y: 0, z: 0 },
+    };
+    this.spatialSources.set(id, src);
+    return src;
   }
 
+  public getSpatialSource(id: string): SpatialSource | undefined {
+    return this.spatialSources.get(id);
+  }
+
+  public updateSpatialSource(id: string, pos: { x: number; y: number; z: number }, vel: { x: number; y: number; z: number }) {
+    const src = this.spatialSources.get(id);
+    if (!src || !this.ctx || !this.listener) return;
+
+    // Compute manual Doppler: pitchShift = speedOfSound / (speedOfSound - speedTowardListener)
+    const toListener = {
+      x: this.listenerPos.x - pos.x,
+      y: this.listenerPos.y - pos.y,
+      z: this.listenerPos.z - pos.z,
+    };
+    const dist = Math.sqrt(toListener.x ** 2 + toListener.y ** 2 + toListener.z ** 2) || 1;
+    const speedToward =
+      (vel.x * toListener.x + vel.y * toListener.y + vel.z * toListener.z) / dist;
+
+    // Clamp pitch shift to musical range (0.5x → 2.0x)
+    const pitchShift = this.speedOfSound / (this.speedOfSound - Math.max(-200, Math.min(200, speedToward)));
+    const clampedPitch = Math.max(0.5, Math.min(2.0, pitchShift));
+
+    // Apply to panner position
+    src.panner.positionX.setValueAtTime(pos.x, this.ctx.currentTime);
+    src.panner.positionY.setValueAtTime(pos.y, this.ctx.currentTime);
+    src.panner.positionZ.setValueAtTime(pos.z, this.ctx.currentTime);
+
+    src.lastPos = pos;
+    src.lastVel = vel;
+
+    // Expose pitch for callers that want to apply it to oscillators/playbackRate
+    (src as any).__dopplerPitch = clampedPitch;
+  }
+
+  public setListenerPosition(x: number, y: number, z: number) {
+    this.listenerPos = { x, y, z };
+    if (this.listener) {
+      const now = this.ctx?.currentTime ?? 0;
+      this.listener.positionX.setValueAtTime(x, now);
+      this.listener.positionY.setValueAtTime(y, now);
+      this.listener.positionZ.setValueAtTime(z, now);
+    }
+  }
+
+  public setListenerOrientation(x: number, y: number, z: number, xUp: number, yUp: number, zUp: number) {
+    if (!this.listener) return;
+    const now = this.ctx?.currentTime ?? 0;
+    this.listener.forwardX.setValueAtTime(x, now);
+    this.listener.forwardY.setValueAtTime(y, now);
+    this.listener.forwardZ.setValueAtTime(z, now);
+    this.listener.upX.setValueAtTime(xUp, now);
+    this.listener.upY.setValueAtTime(yUp, now);
+    this.listener.upZ.setValueAtTime(zUp, now);
+  }
+
+  // ── Music stem management (Howler.js) ───────────────────────────────────
+  private async loadMusicStem(cue: MusicCueId, url: string): Promise<void> {
+    if (this.musicStems.has(cue)) return;
+    try {
+      const howl = new Howl({
+        src: [url],
+        loop: true,
+        volume: 0,
+        html5: false, // use Web Audio API for spatial/mixer control
+      });
+      this.musicStems.set(cue, howl);
+    } catch {
+      this.musicStems.set(cue, null);
+    }
+  }
+
+  public async initMusicStems(baseUrl = './audio/music'): Promise<void> {
+    const cues: MusicCueId[] = ['theme', 'tension', 'action', 'climax', 'ending'];
+    await Promise.all(cues.map((cue) => this.loadMusicStem(cue, `${baseUrl}/${cue}.mp3`)));
+
+    // Create per-stem gain nodes for crossfading
+    for (const cue of cues) {
+      const gain = this.ctx!.createGain();
+      gain.gain.value = 0;
+      gain.connect(this.musicGain!);
+      this.musicStemGains.set(cue, gain);
+    }
+    this.musicStemsReady = true;
+  }
+
+  private setMusicStemVolume(cue: MusicCueId, target: number) {
+    const stem = this.musicStems.get(cue);
+    const gain = this.musicStemGains.get(cue);
+    if (!stem || !gain) return;
+    if (target > 0.01 && !stem.playing()) {
+      stem.play();
+    } else if (target <= 0.01 && stem.playing()) {
+      stem.pause();
+    }
+    gain.gain.setTargetAtTime(target, this.ctx!.currentTime, 0.15);
+  }
+
+  public setMusicIntensity(intensity: number) {
+    this.musicIntensity = Math.max(0, Math.min(1, intensity));
+    if (!this.musicStemsReady) return;
+
+    // Vertical remixing: crossfade stems based on intensity thresholds
+    // theme:   calm layer (always present at low intensity)
+    // tension: drums/brass fade in at mid intensity
+    // action:  full percussion at high intensity
+    // climax:  everything + ending layer
+    const t = this.musicIntensity;
+
+    const themeVol = t < 0.25 ? (1 - t / 0.25) * this.musicVolume : 0;
+    const tensionVol = t > 0.25 && t < 0.65 ? ((t - 0.25) / 0.4) * this.musicVolume : t >= 0.65 ? this.musicVolume : 0;
+    const actionVol = t > 0.65 ? ((t - 0.65) / 0.35) * this.musicVolume : 0;
+
+    this.setMusicStemVolume('theme', themeVol);
+    this.setMusicStemVolume('tension', tensionVol);
+    this.setMusicStemVolume('action', actionVol);
+    this.setMusicStemVolume('climax', t > 0.9 ? this.musicVolume : 0);
+    this.setMusicStemVolume('ending', 0);
+  }
+
+  public setMusicCue(cue: MusicCueId) {
+    this.musicCue = cue;
+    if (cue === 'ending') {
+      this.setMusicIntensity(1);
+      this.setMusicStemVolume('ending', this.musicVolume);
+      this.setMusicStemVolume('theme', 0);
+      this.setMusicStemVolume('tension', 0);
+      this.setMusicStemVolume('action', 0);
+      this.setMusicStemVolume('climax', 0);
+    }
+  }
+
+  // ── Ducking (event-triggered music bus ducking) ─────────────────────────
+  private duckUntil = 0;
+
+  public duckMusic(db = 10, seconds = 0.5) {
+    if (!this.duckGain || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const level = Math.pow(10, -Math.abs(db) / 20);
+    const until = Math.max(this.duckUntil, now + seconds);
+    this.duckUntil = until;
+    this.duckGain.gain.cancelScheduledValues(now);
+    this.duckGain.gain.setValueAtTime(this.duckGain.gain.value, now);
+    this.duckGain.gain.setTargetAtTime(Math.min(level, this.duckGain.gain.value), now, 0.03); // attack ~30ms
+    this.duckGain.gain.setTargetAtTime(1, until, 0.4); // release ~400ms
+  }
+
+  // ── Unlock / init ───────────────────────────────────────────────────────
   public unlock() {
     if (this.unlocked) {
       if (this.ctx?.state === 'suspended') void this.ctx.resume();
@@ -80,6 +281,7 @@ export class AudioEngine {
     try {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AC();
+      this.listener = this.ctx.listener;
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.masterVolume;
@@ -130,7 +332,7 @@ export class AudioEngine {
       this.jetNoiseGain.connect(this.sfxGain);
       noiseSrc.start();
 
-      // 2. Deep sub-bass thrust rumble (gives real chest-thump throttle response!)
+      // 2. Deep sub-bass thrust rumble
       this.subOsc = this.ctx.createOscillator();
       this.subOsc.type = 'sawtooth';
       this.subOsc.frequency.value = 54;
@@ -144,7 +346,7 @@ export class AudioEngine {
       this.subGain.connect(this.dryGain);
       this.subOsc.start();
 
-      // 3. Afterburner shock roar (sweeps dramatically above 100% throttle!)
+      // 3. Afterburner shock roar
       const abSrc = this.ctx.createBufferSource();
       abSrc.buffer = noiseBuf;
       abSrc.loop = true;
@@ -201,7 +403,7 @@ export class AudioEngine {
       this.turbineGain.connect(this.sfxGain);
       this.turbineOsc.start();
 
-      // 7. Authentic AIM-9 Sidewinder lock seeker (smooth triangle tone)
+      // 7. AIM-9 lock seeker
       this.lockOsc = this.ctx.createOscillator();
       this.lockOsc.type = 'triangle';
       this.lockOsc.frequency.value = 740;
@@ -215,7 +417,7 @@ export class AudioEngine {
       this.lockGain.connect(this.dryGain);
       this.lockOsc.start();
 
-      // 8. Tactical RWR Missile Threat Alert (clean dual-tone chirp 1680Hz <-> 1240Hz)
+      // 8. Tactical RWR Missile Threat Alert
       this.warnOsc = this.ctx.createOscillator();
       this.warnOsc.type = 'sine';
       this.warnOsc.frequency.value = 1680;
@@ -225,7 +427,7 @@ export class AudioEngine {
       this.warnGain.connect(this.dryGain);
       this.warnOsc.start();
 
-      // 9. Low-Altitude Terrain Pull-Up Alert (swept descending "WHOOP-WHOOP")
+      // 9. Terrain Pull-Up Alert
       this.pullupOsc = this.ctx.createOscillator();
       this.pullupOsc.type = 'triangle';
       this.pullupOsc.frequency.value = 820;
@@ -236,10 +438,36 @@ export class AudioEngine {
       this.pullupOsc.start();
 
       this.unlocked = true;
+
+      // Suspend/resume on app visibility change (Capacitor mobile lifecycle)
+      this.visibilityHandler = () => {
+        if (document.hidden) {
+          void this.ctx?.suspend();
+        } else {
+          void this.ctx?.resume();
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityHandler);
+
       this.tryLoadCustomMusic();
+      void this.initMusicStems();
     } catch {
       // audio unavailable
     }
+  }
+
+  private createImpulseResponse(ctx: AudioContext, duration = 2.2, decay = 3.0): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * duration);
+    const buf = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        const env = Math.pow(1 - i / length, decay);
+        const echo = i > ctx.sampleRate * 0.16 && i < ctx.sampleRate * 0.42 ? 0.35 : 0;
+        data[i] = (Math.random() * 2 - 1) * env * (0.65 + echo);
+      }
+    }
+    return buf;
   }
 
   private tryLoadCustomMusic() {
@@ -257,10 +485,6 @@ export class AudioEngine {
       .catch(() => {});
   }
 
-  public duckMusic(targetGain = 0.42) {
-    this.duckLevel = Math.min(this.duckLevel, targetGain);
-  }
-
   public setVolumes(master: number, sfx: number, music: number) {
     this.masterVolume = master;
     this.sfxVolume = sfx;
@@ -271,6 +495,7 @@ export class AudioEngine {
     if (this.customMusicEl) this.customMusicEl.volume = master * music;
   }
 
+  // ── Per-frame update ────────────────────────────────────────────────────
   public update(
     dt: number,
     playing: boolean,
@@ -298,9 +523,12 @@ export class AudioEngine {
 
     const pitchScale = 0.65 + slowMoFactor * 0.35;
 
-    // Realistic turbine spool inertia (spools up slightly faster than spool down!)
+    // Realistic turbine spool inertia
     const spoolRate = throttle > this.spoolLevel ? 2.8 : 1.7;
     this.spoolLevel += (throttle - this.spoolLevel) * Math.min(1, dt * spoolRate);
+
+    // Drive adaptive music intensity from combat
+    this.setMusicIntensity(combatIntensity);
 
     if (!playing) {
       this.jetNoiseGain?.gain.setTargetAtTime(0.03, t, 0.25);
@@ -317,34 +545,27 @@ export class AudioEngine {
       const thrN = Math.max(0.15, Math.min(1.35, this.spoolLevel));
       const lfo = Math.sin(t * 0.85) * 14;
 
-      // Broadband core exhaust sweeps dramatically with throttle
       this.jetFilter?.frequency.setTargetAtTime((130 + thrN * 420 + spdN * 180 + lfo) * pitchScale, t, 0.06);
       this.jetNoiseGain?.gain.setTargetAtTime(0.06 + thrN * 0.17 + (afterburner ? 0.11 : 0), t, 0.06);
 
-      // Sub-bass jet rumble responds immediately to throttle surges
       this.subOsc?.frequency.setTargetAtTime((42 + thrN * 52) * pitchScale, t, 0.06);
       this.subGain?.gain.setTargetAtTime(0.04 + thrN * 0.085 + (afterburner ? 0.07 : 0), t, 0.06);
 
-      // Afterburner roar erupts cleanly above military power (>100%)
       const abAmt = afterburner ? Math.min(1, 0.65 + (thrN - 0.95) * 1.1) : 0;
       this.abFilter?.frequency.setTargetAtTime((190 + abAmt * 280) * pitchScale, t, 0.06);
       this.abGain?.gain.setTargetAtTime(abAmt * 0.30, t, 0.08);
 
-      // Turbine compressor whine tracks exact spool level
       const turbFreq = (280 + thrN * 540 + spdN * 90) * pitchScale;
       this.turbineOsc?.frequency.setTargetAtTime(turbFreq, t, 0.07);
       this.turbineFilter?.frequency.setTargetAtTime(turbFreq * 1.1, t, 0.07);
       this.turbineGain?.gain.setTargetAtTime(0.02 + thrN * 0.045, t, 0.07);
 
-      // High-speed canopy airflow rush
       this.airFilter?.frequency.setTargetAtTime(900 + spdN * 950, t, 0.1);
       this.airGain?.gain.setTargetAtTime(Math.max(0, (spdN - 0.35) * 0.055), t, 0.1);
 
-      // High-G airframe buffet rumble + stall stick-shaker pulse
       const stallShaker = stallWarning ? (Math.sin(t * 28) > 0 ? 0.16 : 0.04) : 0;
       this.buffetGain?.gain.setTargetAtTime(Math.max(stallShaker, (gForce - 2.6) * 0.06), t, 0.08);
 
-      // Authentic AIM-9 lock seeker tone
       if (locked) {
         this.lockOsc?.frequency.setTargetAtTime(1080, t, 0.02);
         this.lockGain?.gain.setTargetAtTime(0.085, t, 0.02);
@@ -357,7 +578,6 @@ export class AudioEngine {
         this.lockGain?.gain.setTargetAtTime(0, t, 0.03);
       }
 
-      // Tactical RWR Missile Alert (dual-tone rapid chirp 1680Hz <-> 1240Hz)
       if (missileWarning) {
         this.warnTimer += dt * 6.5;
         const phase = this.warnTimer % 1;
@@ -367,7 +587,6 @@ export class AudioEngine {
         this.warnGain?.gain.setTargetAtTime(0, t, 0.03);
       }
 
-      // Classic Terrain Pull-Up Alert ("WHOOP-WHOOP" descending sweep)
       if (terrainWarning && !missileWarning) {
         this.pullupTimer += dt * 2.4;
         const p = this.pullupTimer % 1;
@@ -378,8 +597,8 @@ export class AudioEngine {
       }
     }
 
-    // Adaptive 3-layer cinematic orchestral score driven by story musicCue
-    if (!this.customMusicEl && this.musicGain) {
+    // Adaptive 3-layer synthesized orchestral score (fallback when no Howler stems loaded)
+    if (!this.customMusicEl && this.musicGain && !this.musicStemsReady) {
       this.musicTimer += dt;
       const beatSec = this.musicCue === 'climax' || this.musicCue === 'action' ? 1.25 : this.musicCue === 'ending' ? 1.65 : 1.55;
       if (this.musicTimer >= beatSec) {
@@ -472,9 +691,103 @@ export class AudioEngine {
     }
   }
 
+  // ── Spatial SFX ─────────────────────────────────────────────────────────
+  public playSpatialExplosion(pos: { x: number; y: number; z: number }, distance = 120, id?: string) {
+    if (!this.unlocked || !this.ctx || !this.sfxGain) return;
+    this.duckMusic(10, 0.5);
+    const now = this.ctx.currentTime;
+    const atten = Math.max(0.15, Math.min(1, 380 / Math.max(50, distance)));
+    const bufLen = Math.floor(this.ctx.sampleRate * 1.25);
+    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) d[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(620, now);
+    filter.frequency.exponentialRampToValueAtTime(52, now + 1.15);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.52 * atten, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+
+    // Route through spatial panner if id provided
+    if (id) {
+      const spatial = this.getSpatialSource(id) ?? this.createPanner(id);
+      filter.connect(spatial.panner);
+      spatial.panner.positionX.setValueAtTime(pos.x, now);
+      spatial.panner.positionY.setValueAtTime(pos.y, now);
+      spatial.panner.positionZ.setValueAtTime(pos.z, now);
+      spatial.gain.gain.setValueAtTime(0.52 * atten, now);
+      spatial.gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+    } else {
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+    }
+    src.connect(filter);
+    src.start(now);
+    if (!id) {
+      // legacy non-spatial path cleanup handled by gain envelope
+    }
+  }
+
+  public playSpatialMissileLaunch(pos: { x: number; y: number; z: number }, id: string) {
+    if (!this.unlocked || !this.ctx || !this.sfxGain) return;
+    this.duckMusic(6, 0.4);
+    const now = this.ctx.currentTime;
+    const bufLen = Math.floor(this.ctx.sampleRate * 0.95);
+    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) d[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1050, now);
+    filter.frequency.exponentialRampToValueAtTime(240, now + 0.9);
+    const spatial = this.getSpatialSource(id) ?? this.createPanner(id);
+    filter.connect(spatial.panner);
+    spatial.panner.positionX.setValueAtTime(pos.x, now);
+    spatial.panner.positionY.setValueAtTime(pos.y, now);
+    spatial.panner.positionZ.setValueAtTime(pos.z, now);
+    spatial.gain.gain.setValueAtTime(0.32, now);
+    spatial.gain.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
+    src.connect(filter);
+    src.start(now);
+  }
+
+  public playFlybyDoppler(closingSpeed: number, closestDist: number, id: string) {
+    if (!this.unlocked || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const atten = Math.max(0.06, Math.min(0.36, 95 / Math.max(35, closestDist)));
+    const dur = 0.92;
+    const bufLen = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) d[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.6;
+    const shift = Math.min(2.0, 1 + Math.abs(closingSpeed) / 340);
+    filter.frequency.setValueAtTime(620 * shift, now);
+    filter.frequency.exponentialRampToValueAtTime(210 / shift, now + dur);
+    const spatial = this.getSpatialSource(id) ?? this.createPanner(id);
+    filter.connect(spatial.panner);
+    spatial.panner.positionX.setValueAtTime(0, now);
+    spatial.panner.positionY.setValueAtTime(0, now);
+    spatial.panner.positionZ.setValueAtTime(0, now);
+    spatial.gain.gain.setValueAtTime(0.001, now);
+    spatial.gain.gain.linearRampToValueAtTime(atten, now + dur * 0.42);
+    spatial.gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(filter);
+    src.start(now);
+  }
+
   public playNearMissWhoosh() {
     if (!this.unlocked || !this.ctx || !this.sfxGain) return;
-    this.duckMusic(0.35);
+    this.duckMusic(8, 0.4);
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
@@ -507,7 +820,7 @@ export class AudioEngine {
 
   public playMissileLaunch() {
     if (!this.unlocked || !this.ctx || !this.sfxGain) return;
-    this.duckMusic(0.5);
+    this.duckMusic(6, 0.4);
     const now = this.ctx.currentTime;
     const bufLen = Math.floor(this.ctx.sampleRate * 0.95);
     const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
@@ -546,7 +859,7 @@ export class AudioEngine {
 
   public playExplosion(distance = 120) {
     if (!this.unlocked || !this.ctx || !this.sfxGain) return;
-    this.duckMusic(0.35);
+    this.duckMusic(10, 0.5);
     const now = this.ctx.currentTime;
     const atten = Math.max(0.15, Math.min(1, 380 / Math.max(50, distance)));
     const bufLen = Math.floor(this.ctx.sampleRate * 1.25);
@@ -568,35 +881,13 @@ export class AudioEngine {
     src.start(now);
   }
 
-  public playFlybyDoppler(closingSpeed: number, closestDist: number) {
-    if (!this.unlocked || !this.ctx || !this.sfxGain) return;
-    const now = this.ctx.currentTime;
-    const atten = Math.max(0.06, Math.min(0.36, 95 / Math.max(35, closestDist)));
-    const dur = 0.92;
-    const bufLen = Math.floor(this.ctx.sampleRate * dur);
-    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < bufLen; i++) d[i] = Math.random() * 2 - 1;
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.Q.value = 1.6;
-    const shift = Math.min(2.0, 1 + Math.abs(closingSpeed) / 340);
-    filter.frequency.setValueAtTime(620 * shift, now);
-    filter.frequency.exponentialRampToValueAtTime(210 / shift, now + dur);
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(atten, now + dur * 0.42);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.sfxGain);
-    src.start(now);
-  }
-
   public dispose() {
     this.customMusicEl?.pause();
+    this.musicStems.forEach((h) => h?.stop());
+    this.spatialSources.clear();
     void this.ctx?.close();
+    if (this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+    }
   }
 }
