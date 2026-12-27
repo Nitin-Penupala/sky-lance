@@ -1,0 +1,26 @@
+{
+  "name": "sky-lance",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/copy-havok.mjs && vite",
+    "build": "node scripts/copy-havok.mjs && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@babylonjs/core": "^7.46.0",
+    "@babylonjs/havok": "^1.3.10",
+    "@babylonjs/loaders": "^7.46.0",
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.2",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
