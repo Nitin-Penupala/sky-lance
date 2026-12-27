@@ -84,9 +84,14 @@ export class EnemyJet {
     }
     this.lastDistToPlayer = dist;
 
-    // Smooth AI state transitions (patrol, pursue, evade, break)
+    // Smooth AI state transitions with combat leash so bandits NEVER wander off map or vanish!
+    const distFromPatrol = Vector3.Distance(this.position, this.patrolCenter);
     if (incomingMissileDist < 420) {
       this.aiState = 'break';
+      this.stateTimer = 0;
+    } else if (dist > 2300 || distFromPatrol > 2400) {
+      // Leash: immediately bank back toward the player / canyon arena
+      this.aiState = 'pursue';
       this.stateTimer = 0;
     } else if (dist < 1650 && this.aiState === 'patrol') {
       this.aiState = 'pursue';
@@ -94,8 +99,8 @@ export class EnemyJet {
     } else if (this.aiState === 'pursue' && dist < 240) {
       this.aiState = 'evade';
       this.stateTimer = 0;
-    } else if ((this.aiState === 'evade' || this.aiState === 'break') && this.stateTimer > 4.2) {
-      this.aiState = dist < 2100 ? 'pursue' : 'patrol';
+    } else if ((this.aiState === 'evade' || this.aiState === 'break') && this.stateTimer > 3.6) {
+      this.aiState = dist < 2600 ? 'pursue' : 'patrol';
       this.stateTimer = 0;
     }
 
@@ -125,9 +130,10 @@ export class EnemyJet {
       this.speed += (205 - this.speed) * dt;
     }
 
-    // Terrain & sea avoidance cushion
+    // Terrain, sea avoidance cushion & altitude cap so bandits stay inside the dogfight envelope
     const gY = Math.max(0, getTerrainHeight(this.position.x, this.position.z));
     if (goal.y < gY + 95) goal.y = gY + 130;
+    if (goal.y > 680) goal.y = 560;
     if (this.position.y < gY + 65) goal.y = gY + 200;
 
     const desiredDir = goal.subtract(this.position).normalize();
@@ -142,10 +148,12 @@ export class EnemyJet {
     this.velocity = this.getForward().scale(this.speed);
     this.position.addInPlace(this.velocity.scale(dt));
 
-    // Hard ground safety floor
+    // Hard ground safety floor & max combat ceiling
     const curFloor = Math.max(0, getTerrainHeight(this.position.x, this.position.z));
     if (this.position.y < curFloor + 28) {
       this.position.y = curFloor + 28;
+    } else if (this.position.y > 760) {
+      this.position.y = 760;
     }
 
     this.root.position.copyFrom(this.position);

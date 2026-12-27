@@ -144,6 +144,11 @@ export class SkyLanceGame {
   private spawnGraceTimer = 0;
   private nextChapterTimer: number | null = null;
 
+  // Interactive Chapter 1 onboarding tutorial state (0 = off/done, 1..5 = active step)
+  private tutorialStep = 0;
+  private tutorialTimer = 0;
+  private tutorialSkipped = false;
+
   private lockTargetId: string | null = null;
   private lockProgress = 0;
   private cannonCooldown = 0;
@@ -393,6 +398,9 @@ export class SkyLanceGame {
     this.lockProgress = 0;
     this.killFeed = '';
     this.spawnGraceTimer = 2.5;
+    this.tutorialSkipped = false;
+    this.tutorialStep = ch.id === 1 ? 1 : 0;
+    this.tutorialTimer = 0;
 
     void this.streamer.ensureZoneLoaded(ch.zoneId);
     this.player.reset(new Vector3(...ch.spawnPos), ch.spawnYaw);
@@ -523,6 +531,124 @@ export class SkyLanceGame {
     this.bullets = [];
     for (const m of this.missiles) m.mesh.dispose();
     this.missiles = [];
+  }
+
+  public skipTutorial() {
+    this.tutorialSkipped = true;
+    this.tutorialStep = 0;
+    this.tutorialTimer = 0;
+  }
+
+  private getTutorialInfo(): { title: string; body: string; target: '' | 'stick' | 'throttle' | 'gun' | 'msl' | 'flr' } {
+    switch (this.tutorialStep) {
+      case 1:
+        return { title: '1/5 · STEER', body: 'Drag LEFT side to bank through golden gates', target: 'stick' };
+      case 2:
+        return { title: '2/5 · SPEED', body: 'Slide RIGHT rail up · top = Afterburner', target: 'throttle' };
+      case 3:
+        return { title: '3/5 · CANNON', body: 'Hold GUN (60-rd mag · auto-reloads)', target: 'gun' };
+      case 4:
+        return { title: '4/5 · MISSILE', body: 'Aim at target to LOCK, tap MSL (2 regen)', target: 'msl' };
+      case 5:
+        return { title: '5/5 · FLARES & RADAR', body: 'Tap FLR to dodge · red radar dots = bandits', target: 'flr' };
+      default:
+        return { title: '', body: '', target: '' };
+    }
+  }
+
+  private computeRadarAndArrow(fwd: Vector3): {
+    radarBlips: Array<{ id: string; x: number; y: number; color: string; kind: 'enemy' | 'radar' | 'cp' | 'carrier' }>;
+    offscreenArrow: { x: number; y: number; angleDeg: number; label: string; distM: number; color: string } | null;
+  } {
+    const blips: Array<{ id: string; x: number; y: number; color: string; kind: 'enemy' | 'radar' | 'cp' | 'carrier' }> = [];
+    const range = 3200;
+    const hdg = Math.atan2(fwd.x, fwd.z);
+    const cosH = Math.cos(hdg);
+    const sinH = Math.sin(hdg);
+
+    const addBlip = (id: string, pos: Vector3, color: string, kind: 'enemy' | 'radar' | 'cp' | 'carrier') => {
+      const dx = pos.x - this.player.position.x;
+      const dz = pos.z - this.player.position.z;
+      // Rotate world offset into player-heading-up radar space
+      const rx = dx * cosH - dz * sinH;
+      const ry = dx * sinH + dz * cosH;
+      let nx = rx / range;
+      let ny = -ry / range;
+      const len = Math.hypot(nx, ny);
+      if (len > 0.86) {
+        nx = (nx / len) * 0.86;
+        ny = (ny / len) * 0.86;
+      }
+      blips.push({ id, x: 0.5 + nx * 0.46, y: 0.5 + ny * 0.46, color, kind });
+    };
+
+    for (const e of this.enemies) {
+      if (e.alive) addBlip(e.id, e.position, '#ff4d42', 'enemy');
+    }
+    for (const r of this.world.radars) {
+      if (r.alive) addBlip(r.id, r.position, '#f5a649', 'radar');
+    }
+    if (this.checkpointIdx < CANYON_CHECKPOINTS.length && this.currentChapter.id === 1) {
+      const cp = CANYON_CHECKPOINTS[this.checkpointIdx];
+      addBlip(`cp_${cp.id}`, new Vector3(cp.x, cp.y, cp.z), '#ffe082', 'cp');
+    }
+    addBlip('carrier', this.world.carrierPos, '#6eeeb4', 'carrier');
+
+    // Off-screen directional arrow to nearest primary mission target so bandits/objectives are NEVER lost
+    let bestTarget: { pos: Vector3; label: string; color: string; dist: number } | null = null;
+    if (this.currentChapter.id === 1 && this.checkpointIdx < CANYON_CHECKPOINTS.length) {
+      const cp = CANYON_CHECKPOINTS[this.checkpointIdx];
+      const p = new Vector3(cp.x, cp.y, cp.z);
+      bestTarget = { pos: p, label: `GATE ${cp.id}`, color: '#ffe082', dist: Math.round(Vector3.Distance(this.player.position, p)) };
+    } else if (this.world.radars.some((r) => r.alive)) {
+      let best = Infinity;
+      for (const r of this.world.radars) {
+        if (!r.alive) continue;
+        const d = Vector3.Distance(this.player.position, r.position);
+        if (d < best) { best = d; bestTarget = { pos: r.position, label: r.label, color: '#f5a649', dist: Math.round(d) }; }
+      }
+    } else {
+      let best = Infinity;
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        const d = Vector3.Distance(this.player.position, e.position);
+        if (d < best) { best = d; bestTarget = { pos: e.position, label: e.label, color: '#ff5d4e', dist: Math.round(d) }; }
+      }
+    }
+
+    let offscreenArrow: { x: number; y: number; angleDeg: number; label: string; distM: number; color: string } | null = null;
+    if (bestTarget) {
+      const w = this.engine.getRenderWidth();
+      const h = this.engine.getRenderHeight();
+      const p = Vector3.Project(
+        bestTarget.pos,
+        Matrix.Identity(),
+        this.scene.getTransformMatrix(),
+        this.camera.viewport.toGlobal(w, h)
+      );
+      const sx = p.x / w;
+      const sy = p.y / h;
+      const offscreen = p.z < 0 || p.z > 1 || sx < 0.06 || sx > 0.94 || sy < 0.1 || sy > 0.86;
+      if (offscreen) {
+        const dx = bestTarget.pos.x - this.player.position.x;
+        const dz = bestTarget.pos.z - this.player.position.z;
+        const rx = dx * cosH - dz * sinH;
+        const ry = dx * sinH + dz * cosH;
+        const ang = Math.atan2(-ry, rx); // screen-space angle: +X right, -Y up
+        const ax = 0.5 + Math.cos(ang) * 0.36;
+        const ay = 0.5 + Math.sin(ang) * 0.32;
+        offscreenArrow = {
+          x: Math.max(0.08, Math.min(0.92, ax)),
+          y: Math.max(0.18, Math.min(0.76, ay)),
+          angleDeg: Math.round((ang * 180) / Math.PI),
+          label: bestTarget.label,
+          distM: bestTarget.dist,
+          color: bestTarget.color,
+        };
+      }
+    }
+
+    return { radarBlips: blips, offscreenArrow };
   }
 
   public togglePause() {
@@ -1069,8 +1195,7 @@ export class SkyLanceGame {
     for (const e of this.enemies) {
       if (!e.alive) continue;
       const dist = Math.round(Vector3.Distance(this.player.position, e.position));
-      // Skip cluttering very distant (>4500m) off-zone enemy tags so HUD stays crystal clean
-      if (dist > 4500 && this.lockTargetId !== e.id) continue;
+      // Keep ALL living bandits visible (never hide distant bandits!)
       const pr = project(e.position);
       // Keep markers cleanly above the bottom health bar & touch controls
       pr.y = Math.max(0.14, Math.min(0.79, pr.y));
@@ -1305,6 +1430,7 @@ export class SkyLanceGame {
           this.cameraRig.addShake(0.11, 28);
           this.lastActionTime = this.elapsed;
           this.audio.playCannonShot();
+          if (this.tutorialStep === 3) { this.tutorialStep = 4; this.tutorialTimer = 0; }
         }
 
         // Fire homing missile
@@ -1320,6 +1446,7 @@ export class SkyLanceGame {
           this.cameraRig.addShake(0.42, 18);
           this.lastActionTime = this.elapsed;
           haptics.missile();
+          if (this.tutorialStep === 4) { this.tutorialStep = 5; this.tutorialTimer = 0; }
         }
 
         // Deploy flares
@@ -1336,6 +1463,7 @@ export class SkyLanceGame {
           this.lastActionTime = this.elapsed;
           this.audio.playFlarePop();
           haptics.flare();
+          if (this.tutorialStep === 5) { this.tutorialStep = 0; this.tutorialTimer = 0; }
         }
 
         // Check canyon checkpoints
@@ -1516,14 +1644,40 @@ export class SkyLanceGame {
         const lockObj = this.getLockableTargets().find((t) => t.id === this.lockTargetId);
         const missileWarning = this.missiles.some((m) => !m.fromPlayer && Vector3.Distance(m.pos, this.player.position) < 550);
 
+        // Interactive Chapter 1 tutorial step progression
+        if (this.tutorialStep > 0 && !this.tutorialSkipped) {
+          this.tutorialTimer += 0.062;
+          if (this.tutorialStep === 1 && (((Math.abs(input.roll) > 0.2 || Math.abs(input.pitch) > 0.2) && this.tutorialTimer > 0.7) || this.checkpointIdx >= 1)) {
+            this.tutorialStep = 2;
+            this.tutorialTimer = 0;
+          } else if (this.tutorialStep === 2 && ((((input.throttleTarget !== null && input.throttleTarget !== undefined) || input.throttleDelta !== 0 || input.afterburner) && this.tutorialTimer > 0.6) || this.checkpointIdx >= 2)) {
+            this.tutorialStep = 3;
+            this.tutorialTimer = 0;
+          } else if (this.tutorialStep === 3 && this.tutorialTimer > 12) {
+            this.tutorialStep = 4;
+            this.tutorialTimer = 0;
+          } else if (this.tutorialStep === 4 && this.tutorialTimer > 14) {
+            this.tutorialStep = 5;
+            this.tutorialTimer = 0;
+          } else if (this.tutorialStep === 5 && this.tutorialTimer > 7.0) {
+            this.tutorialStep = 0;
+            this.tutorialTimer = 0;
+          }
+        }
+
         const missionStage =
-          this.checkpointIdx < CANYON_CHECKPOINTS.length
+          this.currentChapter.id === 1 && this.checkpointIdx < CANYON_CHECKPOINTS.length
+            ? `FLY GATES ${this.checkpointIdx + 1}/${CANYON_CHECKPOINTS.length}`
+            : this.checkpointIdx < CANYON_CHECKPOINTS.length
             ? `CANYON RUN ${this.checkpointIdx + 1}/${CANYON_CHECKPOINTS.length}`
             : radarsLeft > 0
             ? `DESTROY RADARS (${radarsLeft})`
             : enemiesLeft > 0
             ? `ENGAGE BANDITS (${enemiesLeft})`
             : 'RTB CARRIER';
+
+        const { radarBlips, offscreenArrow } = this.computeRadarAndArrow(fwd);
+        const tut = this.getTutorialInfo();
 
         this.hooks.onHud({
           phase: this.phase,
@@ -1584,6 +1738,12 @@ export class SkyLanceGame {
           subtitleSpeaker: this.subtitleSpeaker,
           subtitleText: this.subtitleText,
           endingCredits: this.endingCredits,
+          radarBlips,
+          offscreenArrow,
+          tutorialStep: this.tutorialSkipped || this.cutsceneActive ? 0 : this.tutorialStep,
+          tutorialTitle: tut.title,
+          tutorialBody: tut.body,
+          tutorialTarget: tut.target,
         });
 
         if (this.showPerf) {

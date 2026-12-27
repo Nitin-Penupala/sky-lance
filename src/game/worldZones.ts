@@ -56,7 +56,7 @@ export const WORLD_ZONES: WorldZoneDef[] = [
     accent: '#e4b57a',
     mood: {
       fogColor: new Color3(0.84, 0.67, 0.52),
-      fogDensity: 0.000145,
+      fogDensity: 0.000235,
       sunDiffuse: new Color3(1.0, 0.79, 0.57),
       sunIntensity: 4.5,
       hemiDiffuse: new Color3(0.72, 0.78, 0.90),

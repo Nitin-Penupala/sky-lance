@@ -43,7 +43,16 @@ export class UIController {
   private lastEndKey = '';
   private lastTitleChapter = -1;
   private markerPool = new Map<string, MarkerDom>();
-  private mRadarBlipsInit = false;
+  private radarBlipPool = new Map<string, HTMLElement>();
+  private mRadarBlipsEl: HTMLElement | null = null;
+  private mStickEl: HTMLElement | null = null;
+  private mThrRailEl: HTMLElement | null = null;
+  private mTutCard: HTMLElement | null = null;
+  private mTutTitle: HTMLElement | null = null;
+  private mTutBody: HTMLElement | null = null;
+  private mOffArrow: HTMLElement | null = null;
+  private mOffArrowTri: HTMLElement | null = null;
+  private mOffArrowLbl: HTMLElement | null = null;
   private dMinimapInit = false;
   private dMinimapPlayer: HTMLElement | null = null;
 
@@ -452,6 +461,21 @@ export class UIController {
       <div class="m-warn-pill" id="m-warn-pill" style="display:none;">MISSILE ALERT · FLARE</div>
       <div class="m-kill-txt" id="m-kill-txt"></div>
 
+      <!-- Interactive Chapter 1 tutorial coach card -->
+      <div class="m-tut-card" id="m-tut-card" style="display:none;">
+        <div class="m-tut-copy">
+          <div class="m-tut-title" id="m-tut-title">1/5 · STEER</div>
+          <div class="m-tut-body" id="m-tut-body">Drag LEFT side to bank through golden gates</div>
+        </div>
+        <button class="m-tut-skip" id="m-tut-skip">SKIP</button>
+      </div>
+
+      <!-- Off-screen directional target pointer (never lose sight of bandits/gates!) -->
+      <div class="m-off-arrow" id="m-off-arrow" style="display:none;">
+        <div class="m-off-tri" id="m-off-tri">▸</div>
+        <div class="m-off-lbl" id="m-off-lbl">BANDIT 1</div>
+      </div>
+
       <!-- Top-right circular sweeping radar minimap (tap for World Map) -->
       <div class="m-radar" id="m-radar" title="Map">
         <div class="m-radar-grid"></div>
@@ -532,6 +556,19 @@ export class UIController {
     this.mWarnPill = this.touchEl.querySelector('#m-warn-pill');
     this.mKillTxt = this.touchEl.querySelector('#m-kill-txt');
     this.mCamBtn = this.touchEl.querySelector('#m-btn-cam');
+    this.mRadarBlipsEl = this.touchEl.querySelector('#m-radar-blips');
+    this.mStickEl = this.touchEl.querySelector('#t-stick');
+    this.mThrRailEl = this.touchEl.querySelector('#m-thr-rail');
+    this.mTutCard = this.touchEl.querySelector('#m-tut-card');
+    this.mTutTitle = this.touchEl.querySelector('#m-tut-title');
+    this.mTutBody = this.touchEl.querySelector('#m-tut-body');
+    this.mOffArrow = this.touchEl.querySelector('#m-off-arrow');
+    this.mOffArrowTri = this.touchEl.querySelector('#m-off-tri');
+    this.mOffArrowLbl = this.touchEl.querySelector('#m-off-lbl');
+    this.touchEl.querySelector('#m-tut-skip')?.addEventListener('click', () => {
+      haptics.tap();
+      this.game.skipTutorial();
+    });
 
     // Dynamic floating / fixed virtual stick
     const zone = this.touchEl.querySelector('#m-stick-zone') as HTMLElement;
@@ -1034,7 +1071,7 @@ export class UIController {
       if (this.mGunBtn) this.mGunBtn.classList.toggle('reloading', h.ammoReloading);
       if (this.mFlrCnt) this.mFlrCnt.textContent = String(h.flares);
       if (this.mFlrBtn) this.mFlrBtn.classList.toggle('alert', h.missileWarning);
-      if (this.mObjTxt) this.mObjTxt.textContent = h.subtitleText || h.missionStage || h.chapterObjective;
+      if (this.mObjTxt) this.mObjTxt.textContent = h.missionStage || h.chapterObjective;
       if (this.mObjPill) this.mObjPill.classList.toggle('calm', h.hudCalm && !h.subtitleText);
       if (this.mWarnPill) this.mWarnPill.style.display = h.missileWarning ? 'block' : 'none';
       if (this.mKillTxt) this.mKillTxt.textContent = h.killFeed;
@@ -1050,19 +1087,57 @@ export class UIController {
         if (this.mThrTxt) this.mThrTxt.textContent = h.afterburner ? 'A/B' : `${Math.round(h.throttle * 100)}%`;
       }
 
-      // Initialize radar blips ONCE (zero innerHTML churn!)
-      if (!this.mRadarBlipsInit) {
-        const blips = this.touchEl.querySelector('#m-radar-blips');
-        if (blips) {
-          const toR = (v: number) => Math.max(10, Math.min(90, ((v + 4200) / 8400) * 100));
-          blips.innerHTML = WORLD_ZONES.map((z) => {
-            const rx = toR(z.landmarkPos.x);
-            const ry = 100 - toR(z.landmarkPos.z);
-            return `<div class="m-radar-blip" style="left:${rx.toFixed(1)}%;top:${ry.toFixed(1)}%;background:${z.accent};"></div>`;
-          }).join('');
-          this.mRadarBlipsInit = true;
+      // Live heading-relative radar blips (pooled DOM nodes — zero GC churn!)
+      if (this.mRadarBlipsEl) {
+        const seenB = new Set<string>();
+        for (const b of h.radarBlips) {
+          seenB.add(b.id);
+          let dot = this.radarBlipPool.get(b.id);
+          if (!dot) {
+            dot = document.createElement('div');
+            dot.className = `m-radar-blip ${b.kind}`;
+            this.mRadarBlipsEl.appendChild(dot);
+            this.radarBlipPool.set(b.id, dot);
+          }
+          dot.style.display = 'block';
+          dot.style.background = b.color;
+          dot.style.left = `${(b.x * 100).toFixed(1)}%`;
+          dot.style.top = `${(b.y * 100).toFixed(1)}%`;
+        }
+        for (const [id, dot] of this.radarBlipPool) {
+          if (!seenB.has(id)) dot.style.display = 'none';
         }
       }
+
+      // Off-screen target pointer arrow
+      if (this.mOffArrow && this.mOffArrowTri && this.mOffArrowLbl) {
+        if (h.offscreenArrow) {
+          const a = h.offscreenArrow;
+          this.mOffArrow.style.display = 'flex';
+          this.mOffArrow.style.left = `${(a.x * 100).toFixed(1)}%`;
+          this.mOffArrow.style.top = `${(a.y * 100).toFixed(1)}%`;
+          this.mOffArrow.style.color = a.color;
+          this.mOffArrowTri.style.transform = `rotate(${a.angleDeg}deg)`;
+          this.mOffArrowLbl.textContent = `${a.label} · ${a.distM}m`;
+        } else {
+          this.mOffArrow.style.display = 'none';
+        }
+      }
+
+      // Interactive Chapter 1 tutorial card + soft highlight on the exact control to try!
+      const tutActive = h.tutorialStep > 0;
+      if (this.mTutCard && this.mTutTitle && this.mTutBody) {
+        this.mTutCard.style.display = tutActive ? 'flex' : 'none';
+        if (tutActive) {
+          this.mTutTitle.textContent = h.tutorialTitle;
+          this.mTutBody.textContent = h.tutorialBody;
+        }
+      }
+      this.mStickEl?.classList.toggle('tut-pulse', tutActive && h.tutorialTarget === 'stick');
+      this.mThrRailEl?.classList.toggle('tut-pulse', tutActive && h.tutorialTarget === 'throttle');
+      this.mGunBtn?.classList.toggle('tut-pulse', tutActive && h.tutorialTarget === 'gun');
+      this.mMslBtn?.classList.toggle('tut-pulse', tutActive && h.tutorialTarget === 'msl');
+      this.mFlrBtn?.classList.toggle('tut-pulse', tutActive && h.tutorialTarget === 'flr');
     }
 
     this.photoEl.style.opacity = h.photoMode && h.photoHideHud ? '0.28' : '1';

@@ -112,6 +112,12 @@ export interface HudSnapshot {
   subtitleSpeaker: string;
   subtitleText: string;
   endingCredits: boolean;
+  radarBlips: Array<{ id: string; x: number; y: number; color: string; kind: 'enemy' | 'radar' | 'cp' | 'carrier' }>;
+  offscreenArrow: { x: number; y: number; angleDeg: number; label: string; distM: number; color: string } | null;
+  tutorialStep: number; // 0 = hidden/done, 1..5 = active Chapter 1 coach step
+  tutorialTitle: string;
+  tutorialBody: string;
+  tutorialTarget: '' | 'stick' | 'throttle' | 'gun' | 'msl' | 'flr';
 }
 
 export interface PerfSnapshot {
